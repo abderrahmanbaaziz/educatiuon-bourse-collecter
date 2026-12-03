@@ -357,6 +357,7 @@ label { display: grid; gap: 6px; color: var(--text-secondary); font-size: 13px; 
 .job-checks label { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
 .job-checks input { width: 16px; min-height: 16px; height: 16px; margin: 0; accent-color: var(--brand-ink); }
 .job-submit { display: flex; align-items: center; gap: 12px; align-self: end; }
+.job-submit .button { min-width: 160px; white-space: nowrap; }
 .job-submit small { max-width: 38ch; color: var(--text-subtle); line-height: 1.4; }
 .job-run { overflow: hidden; }
 .job-run-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 20px 22px; border-bottom: 1px solid var(--border); }
@@ -396,10 +397,10 @@ label { display: grid; gap: 6px; color: var(--text-secondary); font-size: 13px; 
   .job-row-actions { grid-column: 1 / -1; display: flex; align-items: center; }
 }
 @media (max-width: 720px) {
-  .job-form { grid-template-columns: 1fr; padding-inline: 16px; }
+  .job-form { grid-template-columns: 1fr; padding: 20px 16px 76px; }
   .job-wide { grid-column: auto; }
   .job-submit { align-items: stretch; flex-direction: column; }
-  .job-submit .button { width: 100%; }
+  .job-submit .button { position: fixed; z-index: 20; right: 14px; bottom: 12px; left: 14px; width: calc(100% - 28px); box-shadow: 0 8px 24px rgb(26 23 17 / 22%); }
   .provider-mark { display: none; }
   .job-run-header { padding-inline: 16px; }
   .job-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
