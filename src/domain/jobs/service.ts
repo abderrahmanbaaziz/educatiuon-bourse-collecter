@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { billingMonth, selectSerpAccount } from "@/domain/search/serpapi";
-import { chooseApplyUrl, classifyJobAccess, evaluateJobLocation, hasEveryFacet, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
+import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
 
 const optionSchema = z.object({ title: z.string().optional(), link: z.string().url() });
 const jobSchema = z.object({
@@ -22,15 +22,6 @@ type SerpJob = z.infer<typeof jobSchema>;
 function providerId(job: SerpJob) {
   if (job.job_id) return `serpapi:${job.job_id}`;
   return `serpapi:${createHash("sha256").update(`${job.title}|${job.company_name}|${job.location ?? ""}`.toLocaleLowerCase("en-US")).digest("hex")}`;
-}
-
-function buildQuery(run: { query: string; skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[] }) {
-  const parts = [run.query];
-  if (run.skills.length) parts.push(`(${run.skills.slice(0, 6).join(" OR ")})`);
-  if (!hasEveryFacet(run.workplaceTypes, ["Remote", "Hybrid", "On-site"]) && run.workplaceTypes.some((value) => value.toLocaleLowerCase("en-US") === "remote")) parts.push("remote");
-  if (run.employmentTypes.length === 1) parts.push(run.employmentTypes[0]);
-  if (run.seniorityLevels.length === 1) parts.push(run.seniorityLevels[0]);
-  return parts.join(" ");
 }
 
 function getDetected(job: SerpJob, key: string): string | null {
@@ -79,60 +70,76 @@ async function fetchPage(query: string, location: string | undefined, nextPageTo
 export async function processJobSearch(runId: string) {
   const run = await db.jobSearchRun.findUnique({ where: { id: runId } });
   if (!run || run.status === "CANCELLED" || run.status === "COMPLETED") return;
-  await db.jobSearchRun.update({ where: { id: runId }, data: { status: "RUNNING", startedAt: run.startedAt ?? new Date(), error: null } });
+  await db.jobSearchRun.update({ where: { id: runId }, data: { status: "RUNNING", startedAt: run.startedAt ?? new Date(), error: null, completionNote: null } });
   try {
-    const query = buildQuery(run);
-    const locations = run.locations.length ? run.locations : [undefined];
-    const states = locations.map((location) => ({ location, token: undefined as string | undefined, done: false }));
-    const seen = new Set<string>();
-    let position = 0;
+    const states = buildJobSearchLanes(run).map((lane) => ({ ...lane, token: undefined as string | undefined, done: false, pages: 0 }));
+    const existingResults = await db.jobSearchResult.findMany({
+      where: { jobSearchRunId: runId },
+      select: { position: true, accepted: true, isNew: true, job: { select: { providerJobId: true, canonicalUrl: true } } },
+    });
+    const seen = new Set(existingResults.flatMap((result) => [result.job.providerJobId, result.job.canonicalUrl].filter((value): value is string => Boolean(value))));
+    let position = existingResults.reduce((maximum, result) => Math.max(maximum, result.position), 0);
+    let resultCount = existingResults.length;
     let paidSearchCount = run.paidSearchCount;
-    let matchedCount = 0;
-    let rejectedCount = 0;
-    let newJobCount = 0;
+    let matchedCount = existingResults.filter((result) => result.accepted).length;
+    let rejectedCount = existingResults.filter((result) => !result.accepted).length;
+    let newJobCount = existingResults.filter((result) => result.isNew).length;
+    let searchesThisAttempt = 0;
+    const maxPaidPages = Math.min(40, Math.max(8, Math.ceil(run.maxResults / 10) * 4));
 
-    while (seen.size < run.maxResults && states.some((state) => !state.done)) {
+    while (resultCount < run.maxResults && searchesThisAttempt < maxPaidPages && states.some((state) => !state.done)) {
       for (const state of states) {
-        if (state.done || seen.size >= run.maxResults) continue;
+        if (state.done || resultCount >= run.maxResults || searchesThisAttempt >= maxPaidPages) continue;
         const live = await db.jobSearchRun.findUnique({ where: { id: runId }, select: { status: true } });
         if (!live || live.status === "CANCELLED") return;
-        const page = await fetchPage(query, state.location, state.token);
-        paidSearchCount++;
+        const page = await fetchPage(state.query, state.location, state.token);
+        paidSearchCount++; searchesThisAttempt++; state.pages++;
         state.token = page.serpapi_pagination?.next_page_token;
-        state.done = !state.token || page.jobs_results.length === 0;
+        state.done = !state.token || page.jobs_results.length === 0 || state.pages >= 3;
         for (const raw of page.jobs_results) {
-          if (seen.size >= run.maxResults) break;
+          if (resultCount >= run.maxResults) break;
           const externalId = providerId(raw);
-          if (seen.has(externalId)) continue;
-          seen.add(externalId); position++;
-          const prior = await db.jobOpportunity.findUnique({ where: { providerJobId: externalId }, select: { id: true } });
-          const decision = decide(run, raw);
           const applyUrl = chooseApplyUrl(raw.apply_options, raw.share_link);
+          const canonicalUrl = canonicalJobUrl(applyUrl ?? raw.share_link);
+          const identity = canonicalUrl ?? externalId;
+          if (seen.has(identity) || seen.has(externalId)) continue;
+          seen.add(identity); seen.add(externalId);
+          const identityMatches: Prisma.JobOpportunityWhereInput[] = [{ providerJobId: externalId }];
+          if (canonicalUrl) identityMatches.push({ canonicalUrl });
+          if (applyUrl) identityMatches.push({ applyUrl });
+          if (raw.share_link) identityMatches.push({ shareUrl: raw.share_link });
+          const prior = await db.jobOpportunity.findFirst({ where: { OR: identityMatches }, select: { id: true } });
+          if (prior) continue;
+          const decision = decide(run, raw);
+          position++;
           const job = await db.jobOpportunity.upsert({
             where: { providerJobId: externalId },
-            update: { title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship, lastSeenAt: new Date() },
-            create: { providerJobId: externalId, title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship },
+            update: { title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, canonicalUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship, lastSeenAt: new Date() },
+            create: { providerJobId: externalId, title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, canonicalUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship },
           });
           await db.jobSearchResult.upsert({
             where: { jobSearchRunId_jobId: { jobSearchRunId: runId, jobId: job.id } },
             update: { position, locationQuery: state.location, accepted: decision.accepted, rejectionReason: decision.rejectionReason },
-            create: { jobSearchRunId: runId, jobId: job.id, position, locationQuery: state.location, isNew: !prior, accepted: decision.accepted, rejectionReason: decision.rejectionReason },
+            create: { jobSearchRunId: runId, jobId: job.id, position, locationQuery: state.location, isNew: true, accepted: decision.accepted, rejectionReason: decision.rejectionReason },
           });
-          if (!prior) newJobCount++;
+          resultCount++; newJobCount++;
           if (decision.accepted) matchedCount++; else rejectedCount++;
         }
-        const [resultCount, acceptedTotal, rejectedTotal, newTotal] = await Promise.all([
+        const [countedResults, acceptedTotal, rejectedTotal, newTotal] = await Promise.all([
           db.jobSearchResult.count({ where: { jobSearchRunId: runId } }),
           db.jobSearchResult.count({ where: { jobSearchRunId: runId, accepted: true } }),
           db.jobSearchResult.count({ where: { jobSearchRunId: runId, accepted: false } }),
           db.jobSearchResult.count({ where: { jobSearchRunId: runId, isNew: true } }),
         ]);
-        matchedCount = acceptedTotal; rejectedCount = rejectedTotal; newJobCount = newTotal;
+        resultCount = countedResults; matchedCount = acceptedTotal; rejectedCount = rejectedTotal; newJobCount = newTotal;
         await db.jobSearchRun.update({ where: { id: runId }, data: { paidSearchCount, resultCount, matchedCount, rejectedCount, newJobCount } });
       }
     }
-    const resultCount = await db.jobSearchResult.count({ where: { jobSearchRunId: runId } });
-    await db.jobSearchRun.update({ where: { id: runId }, data: { status: "COMPLETED", paidSearchCount, resultCount, matchedCount, rejectedCount, newJobCount, finishedAt: new Date() } });
+    resultCount = await db.jobSearchResult.count({ where: { jobSearchRunId: runId } });
+    const completionNote = resultCount >= run.maxResults
+      ? `Reached the target with ${resultCount} unique, previously unseen job links.`
+      : `Collected ${resultCount} unique, previously unseen job links after ${searchesThisAttempt} search pages; the available query lanes were exhausted.`;
+    await db.jobSearchRun.update({ where: { id: runId }, data: { status: "COMPLETED", paidSearchCount, resultCount, matchedCount, rejectedCount, newJobCount, completionNote, finishedAt: new Date() } });
   } catch (error) {
     await db.jobSearchRun.update({ where: { id: runId }, data: { status: "FAILED", error: error instanceof Error ? error.message.slice(0, 1000) : String(error), finishedAt: new Date() } });
     throw error;

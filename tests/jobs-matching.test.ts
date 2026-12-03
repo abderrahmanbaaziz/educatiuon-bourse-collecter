@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
+import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
 
 describe("job matching", () => {
   it("scores a technical title and requested skills", () => {
@@ -47,5 +47,24 @@ describe("job matching", () => {
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: null, title: "Remote eligible in Bulgaria", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: false });
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Berlin, Germany", title: "Backend Engineer", accessStatus: "INTERNATIONAL_FRIENDLY" }).accepted).toBe(true);
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Paris, France", title: "Frontend Engineer", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: false });
+  });
+
+  it("canonicalizes application links before duplicate checks", () => {
+    expect(canonicalJobUrl("https://www.example.com/jobs/42/?utm_source=linkedin#apply")).toBe("https://example.com/jobs/42");
+    expect(canonicalJobUrl("not a URL")).toBeNull();
+  });
+
+  it("builds diverse local and international search lanes without duplicates", () => {
+    const lanes = buildJobSearchLanes({
+      query: "software engineer", locations: ["Algeria"], skills: ["TypeScript", "React"],
+      workplaceTypes: [], employmentTypes: [], seniorityLevels: [],
+    });
+    expect(lanes).toEqual(expect.arrayContaining([
+      { query: "software engineer", location: "Algeria" },
+      { query: "software engineer TypeScript", location: "Algeria" },
+      { query: "software engineer remote worldwide", location: undefined },
+      { query: "software engineer visa sponsorship", location: undefined },
+    ]));
+    expect(new Set(lanes.map((lane) => `${lane.query}|${lane.location ?? ""}`)).size).toBe(lanes.length);
   });
 });

@@ -13,7 +13,7 @@ type SearchRun = {
   id: string; query: string; locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[];
   seniorityLevels: string[]; accessMode: string; postedWithinDays: number | null; maxResults: number; status: string;
   paidSearchCount: number; resultCount: number; matchedCount: number; rejectedCount: number; newJobCount: number;
-  error: string | null; createdAt: string; results: SearchResult[];
+  completionNote: string | null; error: string | null; createdAt: string; results: SearchResult[];
 };
 
 const activeStatuses = new Set(["QUEUED", "RUNNING"]);
@@ -87,7 +87,7 @@ export function JobSearchConsole() {
 
   return <div className="jobs-stack">
     <section className="panel job-launch" aria-labelledby="job-search-title">
-      <div className="panel-heading"><div><h2 id="job-search-title">Build a focused search</h2><p>SerpAPI returns up to 10 jobs per paid page. The run stops at your result limit and records every exclusion.</p></div><span className="provider-mark">SERPAPI · GOOGLE JOBS</span></div>
+      <div className="panel-heading"><div><h2 id="job-search-title">Build a focused search</h2><p>Your target counts only unique, previously unseen job links. The search expands across local, skill-specific, worldwide, and sponsorship queries.</p></div><span className="provider-mark">SERPAPI · GOOGLE JOBS</span></div>
       <form className="job-form" onSubmit={start}>
         <label className="job-query">Role or field<input name="query" required minLength={2} defaultValue="software engineer" placeholder="software engineer, data scientist, cybersecurity" /></label>
         <label>Maximum jobs<input name="maxResults" type="number" min="10" max="200" step="10" defaultValue="50" /></label>
@@ -116,8 +116,9 @@ export function JobSearchConsole() {
           });
         return <article className="panel job-run" key={run.id}>
           <header className="job-run-header"><div><h2>{run.query}</h2><p>{formatDate.format(new Date(run.createdAt))} · {run.locations.length ? run.locations.join(" · ") : "Any location"}</p></div><div className="job-run-state"><span className={`badge ${run.status === "COMPLETED" ? "good" : run.status === "FAILED" ? "warn" : ""}`}>{label(run.status)}</span>{activeStatuses.has(run.status) && <button className="text-action danger-text" disabled={busy} onClick={() => void stop(run.id)}>Stop search</button>}</div></header>
-          <dl className="job-metrics"><div><dt>Paid pages</dt><dd>{run.paidSearchCount}</dd></div><div><dt>Collected</dt><dd>{run.resultCount}</dd></div><div><dt>Tech matches</dt><dd>{run.matchedCount}</dd></div><div><dt>Rejected</dt><dd>{run.rejectedCount}</dd></div><div><dt>New jobs</dt><dd>{run.newJobCount}</dd></div></dl>
+          <dl className="job-metrics"><div><dt>Paid pages</dt><dd>{run.paidSearchCount}</dd></div><div><dt>Unique collected</dt><dd>{run.resultCount}</dd></div><div><dt>Tech matches</dt><dd>{run.matchedCount}</dd></div><div><dt>Rejected</dt><dd>{run.rejectedCount}</dd></div><div><dt>New jobs</dt><dd>{run.newJobCount}</dd></div></dl>
           {run.error && <p className="query-error">{run.error}</p>}
+          {run.completionNote && <p className="job-run-note">{run.completionNote}</p>}
           <details className="job-results" open={index === 0}>
             <summary>Inspect jobs and filtering evidence</summary>
             <div className="job-result-toolbar" role="group" aria-label="Filter results">

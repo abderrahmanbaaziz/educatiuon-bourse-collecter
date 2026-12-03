@@ -10,9 +10,58 @@ const aggregatorHosts = ["linkedin.com", "indeed.com", "glassdoor.com", "ziprecr
 
 export type JobAccess = { status: "INTERNATIONAL_FRIENDLY" | "RESTRICTED" | "UNKNOWN"; reason: string; visaSponsorship: boolean | null };
 export type JobLocationDecision = { accepted: boolean; reason: string };
+export type JobSearchLane = { query: string; location?: string };
 
 function normalized(value: string | null | undefined) {
   return (value ?? "").toLocaleLowerCase("en-US").replace(/\s+/g, " ");
+}
+
+export function canonicalJobUrl(value: string | null | undefined) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    url.hostname = url.hostname.toLocaleLowerCase("en-US").replace(/^www\./, "");
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^utm_/i.test(key) || /^(?:ref|refid|source|trk|trackingid|campaign|fbclid|gclid)$/i.test(key)) url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+    return url.toString();
+  } catch { return null; }
+}
+
+export function buildJobSearchLanes(input: {
+  query: string;
+  locations: string[];
+  skills: string[];
+  workplaceTypes: string[];
+  employmentTypes: string[];
+  seniorityLevels: string[];
+}): JobSearchLane[] {
+  const lanes: JobSearchLane[] = [];
+  const keys = new Set<string>();
+  const add = (query: string, location?: string) => {
+    const cleanQuery = query.replace(/\s+/g, " ").trim();
+    const cleanLocation = location?.trim() || undefined;
+    const key = `${normalized(cleanQuery)}|${normalized(cleanLocation)}`;
+    if (!cleanQuery || keys.has(key)) return;
+    keys.add(key); lanes.push({ query: cleanQuery, location: cleanLocation });
+  };
+  const locations = input.locations.length ? input.locations : [undefined];
+  const enriched = [input.query];
+  if (input.skills.length) enriched.push(`(${input.skills.slice(0, 6).join(" OR ")})`);
+  if (!hasEveryFacet(input.workplaceTypes, ["Remote", "Hybrid", "On-site"]) && input.workplaceTypes.some((value) => normalized(value) === "remote")) enriched.push("remote");
+  if (input.employmentTypes.length === 1) enriched.push(input.employmentTypes[0]);
+  if (input.seniorityLevels.length === 1) enriched.push(input.seniorityLevels[0]);
+  for (const location of locations) add(input.query, location);
+  for (const location of locations) add(enriched.join(" "), location);
+  for (const skill of input.skills.slice(0, 4)) for (const location of locations) add(`${input.query} ${skill}`, location);
+  add(`${input.query} remote worldwide`);
+  add(`${input.query} international applicants`);
+  add(`${input.query} visa sponsorship`);
+  if (input.skills[0]) add(`${input.query} ${input.skills[0]} remote worldwide`);
+  return lanes.slice(0, 24);
 }
 
 export function scoreTechnicalJob(input: { title: string; description?: string | null; requestedSkills?: string[] }) {
