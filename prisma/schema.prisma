@@ -290,12 +290,16 @@ model JobOpportunity {
   workplaceType       String?
   employmentType      String?
   seniorityLevel      String?
+  experienceRequired  String?
   postedAtLabel       String?
   techScore           Int @default(0)
   matchedSkills       String[] @default([])
   accessStatus        JobAccessStatus @default(UNKNOWN)
   accessReason        String?
   visaSponsorship     Boolean?
+  aiReviewed          Boolean @default(false)
+  aiMatch             Boolean?
+  aiReviewReason      String?
   firstSeenAt         DateTime @default(now())
   lastSeenAt          DateTime @default(now())
   createdAt           DateTime @default(now())

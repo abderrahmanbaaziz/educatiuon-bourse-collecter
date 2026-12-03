@@ -50,6 +50,8 @@ describe("job matching", () => {
 
   it("enforces the requested country while retaining explicit worldwide roles", () => {
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Algiers, Algeria", title: "Software Engineer", accessStatus: "UNKNOWN" }).accepted).toBe(true);
+    expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Algiers", title: "Full Stack Developer", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: true, matchedCountries: ["Algeria"] });
+    expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Oran", title: "Frontend Engineer", accessStatus: "UNKNOWN" }).accepted).toBe(true);
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: null, title: "Remote eligible in Bulgaria", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: false });
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Berlin, Germany", title: "Backend Engineer", accessStatus: "INTERNATIONAL_FRIENDLY" }).accepted).toBe(true);
     expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Paris, France", title: "Frontend Engineer", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: false });

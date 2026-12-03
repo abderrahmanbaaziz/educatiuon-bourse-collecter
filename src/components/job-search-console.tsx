@@ -5,9 +5,11 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 type Job = {
   id: string; title: string; company: string; location: string | null; source: string | null; description: string | null;
   shareUrl: string | null; applyUrl: string | null; workplaceType: string | null; employmentType: string | null;
-  seniorityLevel: string | null; postedAtLabel: string | null; techScore: number; matchedSkills: string[];
+  seniorityLevel: string | null; experienceRequired: string | null; postedAtLabel: string | null; techScore: number; matchedSkills: string[];
   accessStatus: string; accessReason: string | null; visaSponsorship: boolean | null;
+  aiReviewed: boolean; aiMatch: boolean | null; aiReviewReason: string | null;
 };
+type CountryOption = { code: string; name: string; nativeName: string };
 type SearchResult = { id: string; position: number; locationQuery: string | null; accepted: boolean; rejectionReason: string | null; job: Job };
 type SearchRun = {
   id: string; query: string; locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[];
@@ -32,12 +34,52 @@ function FilterChecks({ legend, name, values }: { legend: string; name: string; 
   return <fieldset className="job-checks"><legend>{legend}</legend>{values.map((value) => <label key={value}><input type="checkbox" name={name} value={value} />{value}</label>)}</fieldset>;
 }
 
+function LocationSelector({ selected, onChange }: { selected: string[]; onChange: (locations: string[]) => void }) {
+  const [countries, setCountries] = useState<CountryOption[]>([{ code: "DZ", name: "Algeria", nativeName: "الجزائر" }]);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/job-locations", { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error("Could not load countries")))
+      .then((body: CountryOption[]) => setCountries(body))
+      .catch((error: unknown) => { if (!(error instanceof DOMException && error.name === "AbortError")) setCountries((current) => current); });
+    return () => controller.abort();
+  }, []);
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase("en-US");
+    return needle ? countries.filter((country) => `${country.name} ${country.nativeName} ${country.code}`.toLocaleLowerCase("en-US").includes(needle)) : countries;
+  }, [countries, query]);
+
+  function toggle(country: string) {
+    onChange(selected.includes(country) ? selected.filter((item) => item !== country) : [...selected, country]);
+  }
+
+  return <div className="job-location-field job-wide">
+    <span className="job-field-label">Locations <small>Select one or more countries; cities and provinces are resolved automatically.</small></span>
+    <details className="location-picker">
+      <summary>{selected.length ? selected.join(", ") : "Any location"}<span>{selected.length} selected</span></summary>
+      <div className="location-picker-menu">
+        <label className="location-search"><span className="sr-only">Search countries</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search countries" /></label>
+        <div className="location-options" role="group" aria-label="Available countries">
+          {visible.map((country) => <label key={country.code}><input type="checkbox" checked={selected.includes(country.name)} onChange={() => toggle(country.name)} /><span><strong>{country.name}</strong>{country.nativeName !== country.name && <small>{country.nativeName}</small>}</span></label>)}
+          {!visible.length && <p>No countries match “{query}”.</p>}
+        </div>
+        <div className="location-picker-footer"><span>{selected.length} countr{selected.length === 1 ? "y" : "ies"} selected</span><button type="button" className="text-action" onClick={() => onChange([])}>Clear</button></div>
+      </div>
+    </details>
+    <input type="hidden" name="locations" value={selected.join(",")} />
+  </div>;
+}
+
 export function JobSearchConsole() {
   const [runs, setRuns] = useState<SearchRun[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [resultMode, setResultMode] = useState<"matches" | "all" | "rejected">("all");
+  const [selectedLocations, setSelectedLocations] = useState<string[]>(["Algeria"]);
 
   const load = useCallback(async () => {
     try {
@@ -58,7 +100,7 @@ export function JobSearchConsole() {
     setBusy(true); setError(""); setMessage("");
     try {
       const payload = {
-        query: form.get("query"), locations: splitList(form.get("locations")), skills: splitList(form.get("skills")),
+        query: form.get("query"), locations: selectedLocations, skills: splitList(form.get("skills")),
         workplaceTypes: form.getAll("workplaceTypes"), employmentTypes: form.getAll("employmentTypes"),
         seniorityLevels: form.getAll("seniorityLevels"), accessMode: form.get("accessMode"),
         postedWithinDays: form.get("postedWithinDays") ? Number(form.get("postedWithinDays")) : null,
@@ -91,7 +133,7 @@ export function JobSearchConsole() {
       <form className="job-form" onSubmit={start}>
         <label className="job-query">Role or field<input name="query" required minLength={2} defaultValue="software engineer" placeholder="software engineer, data scientist, cybersecurity" /></label>
         <label>Maximum jobs<input name="maxResults" type="number" min="10" max="200" step="10" defaultValue="50" /></label>
-        <label className="job-wide">Locations <span>(comma or new line; use the Workplace filter for remote roles)</span><textarea name="locations" rows={2} defaultValue={"Algeria\nFrance"} placeholder="Algeria, France, Germany" /></label>
+        <LocationSelector selected={selectedLocations} onChange={setSelectedLocations} />
         <label className="job-wide">Required skills <span>(used for scoring)</span><input name="skills" defaultValue="JavaScript, TypeScript, React, Node.js" placeholder="Python, AWS, Docker" /></label>
         <FilterChecks legend="Workplace" name="workplaceTypes" values={["Remote", "Hybrid", "On-site"]} />
         <FilterChecks legend="Employment" name="employmentTypes" values={["Full-time", "Contract", "Internship"]} />
@@ -127,8 +169,8 @@ export function JobSearchConsole() {
             </div>
             <div className="job-list">
               {visible.map(({ job, ...result }) => <article className="job-row" key={result.id}>
-                <div className="job-row-main"><div className="job-title-line"><h3>{job.title}</h3><span className={result.accepted ? "badge good" : "badge warn"}>{result.accepted ? "Match" : "Rejected"}</span></div><p className="job-company">{job.company} · {job.location || "Location not stated"}</p><p className="job-facts">{[job.workplaceType, job.employmentType, job.seniorityLevel, job.postedAtLabel, job.source ? `via ${job.source}` : null].filter(Boolean).join(" · ") || "No structured job facts supplied"}</p>{job.matchedSkills.length > 0 && <p className="job-skills">Matched: {job.matchedSkills.join(", ")}</p>}</div>
-                <div className="job-access"><strong>{label(job.accessStatus)}</strong><span>{job.accessReason}</span>{result.rejectionReason && <span className="rejection-copy">{result.rejectionReason}</span>}</div>
+                <div className="job-row-main"><div className="job-title-line"><h3>{job.title}</h3><span className={result.accepted ? "badge good" : "badge warn"}>{result.accepted ? "Match" : "Rejected"}</span></div><p className="job-company">{job.company} · {job.location || "Location not stated"}</p><p className="job-facts">{[job.workplaceType, job.employmentType, job.seniorityLevel, job.experienceRequired, job.postedAtLabel, job.source ? `via ${job.source}` : null].filter(Boolean).join(" · ") || "No structured job facts supplied"}</p>{job.matchedSkills.length > 0 && <p className="job-skills">Matched: {job.matchedSkills.join(", ")}</p>}</div>
+                <div className="job-access"><strong>{label(job.accessStatus)}</strong><span>{job.accessReason}</span>{job.aiReviewed && <span className={job.aiMatch ? "ai-review-match" : "ai-review-note"}>AI double-check: {job.aiReviewReason || (job.aiMatch ? "matched" : "not matched")}</span>}{result.rejectionReason && <span className="rejection-copy">{result.rejectionReason}</span>}</div>
                 <div className="job-row-actions">{job.applyUrl ? <a className="button" href={job.applyUrl} target="_blank" rel="noreferrer">Open application</a> : <span className="muted-action">No application link</span>}{job.shareUrl && job.shareUrl !== job.applyUrl && <a className="text-action" href={job.shareUrl} target="_blank" rel="noreferrer">View Google listing</a>}</div>
               </article>)}
               {!visible.length && <div className="empty">No jobs in this view.</div>}

@@ -4,6 +4,8 @@ import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { billingMonth, selectSerpAccount } from "@/domain/search/serpapi";
+import { scheduleJobMatchNotification } from "@/domain/notifications/service";
+import { reviewAmbiguousJobLocation } from "./ai-review";
 import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, isRetryableJobSearchError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
 
 const optionSchema = z.object({ title: z.string().optional(), link: z.string().url() });
@@ -29,15 +31,39 @@ function getDetected(job: SerpJob, key: string): string | null {
   return typeof value === "string" ? value : typeof value === "boolean" && value ? key.replaceAll("_", " ") : null;
 }
 
-function decide(run: { locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[]; postedWithinDays: number | null; accessMode: string }, job: SerpJob) {
+async function decide(run: { locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[]; postedWithinDays: number | null; accessMode: string }, job: SerpJob, allowAiReview: boolean) {
   const tech = scoreTechnicalJob({ title: job.title, description: job.description, requestedSkills: run.skills });
-  const access = classifyJobAccess(job.description, job.location);
-  const workplace = getDetected(job, "work_from_home") ?? job.extensions.find((value) => /remote|hybrid|on.?site/i.test(value)) ?? [job.title, job.description].find((value) => /remote|hybrid|on.?site/i.test(value ?? ""))?.match(/remote|hybrid|on.?site/i)?.[0] ?? null;
+  let access = classifyJobAccess(job.description, job.location);
+  let workplace = getDetected(job, "work_from_home") ?? job.extensions.find((value) => /remote|hybrid|on.?site/i.test(value)) ?? [job.title, job.description].find((value) => /remote|hybrid|on.?site/i.test(value ?? ""))?.match(/remote|hybrid|on.?site/i)?.[0] ?? null;
   const employment = getDetected(job, "schedule_type") ?? job.extensions.find((value) => /full.?time|part.?time|contract|internship|temporary/i.test(value)) ?? null;
-  const seniority = job.extensions.find((value) => /intern|entry|junior|associate|mid|senior|lead|director|executive/i.test(value)) ?? null;
+  let seniority = job.extensions.find((value) => /intern|entry|junior|associate|mid|senior|lead|director|executive/i.test(value)) ?? null;
+  let experience = job.description?.match(/\b(?:at least\s+)?\d+(?:\s*[-–]\s*\d+)?\+?\s+years?(?:\s+of)?\s+experience\b/i)?.[0] ?? null;
   const posted = getDetected(job, "posted_at") ?? job.extensions.find((value) => /ago|today|just posted/i.test(value)) ?? null;
   const age = postedAgeDays(posted);
-  const location = evaluateJobLocation({ requestedLocations: run.locations, listingLocation: job.location, title: job.title, accessStatus: access.status });
+  let location = evaluateJobLocation({ requestedLocations: run.locations, listingLocation: job.location, title: job.title, accessStatus: access.status });
+  let aiReview = null;
+  let aiReviewAttempted = false;
+  if (allowAiReview && tech.isTechnical && !location.accepted && location.needsAiReview) {
+    aiReviewAttempted = true;
+    try {
+      aiReview = await reviewAmbiguousJobLocation({
+        title: job.title, company: job.company_name, listingLocation: job.location,
+        requestedLocations: run.locations, description: job.description, extensions: job.extensions,
+      });
+      if (aiReview && aiReview.confidence !== "LOW" && (aiReview.location_matches || aiReview.internationally_eligible)) {
+        location = { ...location, accepted: true, reason: `AI double-check: ${aiReview.reason}` };
+      }
+      workplace ??= aiReview?.workplace_type ?? null;
+      seniority ??= aiReview?.seniority ?? null;
+      experience ??= aiReview?.experience_required ?? null;
+      if (aiReview?.internationally_eligible && aiReview.confidence !== "LOW") {
+        access = { status: "INTERNATIONAL_FRIENDLY", reason: `AI double-check: ${aiReview.reason}`, visaSponsorship: null };
+      }
+      if (aiReview?.skills.length) tech.matchedSkills = [...new Set([...tech.matchedSkills, ...aiReview.skills])].slice(0, 20);
+    } catch {
+      // The deterministic decision remains authoritative when the optional provider is unavailable.
+    }
+  }
   let rejectionReason: string | null = null;
   if (!tech.isTechnical) rejectionReason = "The title and description do not contain enough technical-role evidence.";
   else if (!location.accepted) rejectionReason = location.reason;
@@ -46,7 +72,7 @@ function decide(run: { locations: string[]; skills: string[]; workplaceTypes: st
   else if (!textMatchesFacet(seniority, run.seniorityLevels, ["Entry", "Junior", "Mid", "Senior"])) rejectionReason = `Seniority does not match: ${run.seniorityLevels.join(", ")}.`;
   else if (run.postedWithinDays && age !== null && age > run.postedWithinDays) rejectionReason = `Posted more than ${run.postedWithinDays} days ago.`;
   else if (run.accessMode === "REQUIRE" && access.status !== "INTERNATIONAL_FRIENDLY") rejectionReason = access.status === "RESTRICTED" ? access.reason : "International or visa eligibility is not confirmed.";
-  return { tech, access, workplace, employment, seniority, posted, accepted: !rejectionReason, rejectionReason };
+  return { tech, access, location, workplace, employment, seniority, experience, posted, accepted: !rejectionReason, rejectionReason, aiReview, aiReviewAttempted };
 }
 
 async function fetchPage(query: string, location: string | undefined, nextPageToken?: string) {
@@ -93,6 +119,7 @@ export async function processJobSearch(runId: string) {
     let rejectedCount = existingResults.filter((result) => !result.accepted).length;
     let newJobCount = existingResults.filter((result) => result.isNew).length;
     let searchesThisAttempt = 0;
+    let aiReviewCount = 0;
     const failedLanes = new Set<string>();
     const maxPaidPages = Math.min(40, Math.max(8, Math.ceil(run.maxResults / 10) * 4));
 
@@ -138,12 +165,13 @@ export async function processJobSearch(runId: string) {
           if (raw.share_link) identityMatches.push({ shareUrl: raw.share_link });
           const prior = await db.jobOpportunity.findFirst({ where: { OR: identityMatches }, select: { id: true } });
           if (prior) continue;
-          const decision = decide(run, raw);
+          const decision = await decide(run, raw, aiReviewCount < 8);
+          if (decision.aiReviewAttempted) aiReviewCount++;
           position++;
           const job = await db.jobOpportunity.upsert({
             where: { providerJobId: externalId },
-            update: { title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, canonicalUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship, lastSeenAt: new Date() },
-            create: { providerJobId: externalId, title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, canonicalUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship },
+            update: { title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, canonicalUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, experienceRequired: decision.experience, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship, aiReviewed: Boolean(decision.aiReview), aiMatch: decision.aiReview ? decision.aiReview.location_matches || decision.aiReview.internationally_eligible : null, aiReviewReason: decision.aiReview?.reason, lastSeenAt: new Date() },
+            create: { providerJobId: externalId, title: raw.title, company: raw.company_name, location: raw.location, source: raw.via, description: raw.description, shareUrl: raw.share_link, applyUrl, canonicalUrl, applyOptions: raw.apply_options, extensions: raw.extensions, detectedExtensions: (raw.detected_extensions ?? {}) as Prisma.InputJsonValue, workplaceType: decision.workplace, employmentType: decision.employment, seniorityLevel: decision.seniority, experienceRequired: decision.experience, postedAtLabel: decision.posted, techScore: decision.tech.score, matchedSkills: decision.tech.matchedSkills, accessStatus: decision.access.status, accessReason: decision.access.reason, visaSponsorship: decision.access.visaSponsorship, aiReviewed: Boolean(decision.aiReview), aiMatch: decision.aiReview ? decision.aiReview.location_matches || decision.aiReview.internationally_eligible : null, aiReviewReason: decision.aiReview?.reason },
           });
           await db.jobSearchResult.upsert({
             where: { jobSearchRunId_jobId: { jobSearchRunId: runId, jobId: job.id } },
@@ -151,7 +179,10 @@ export async function processJobSearch(runId: string) {
             create: { jobSearchRunId: runId, jobId: job.id, position, locationQuery: state.location, isNew: true, accepted: decision.accepted, rejectionReason: decision.rejectionReason },
           });
           resultCount++; newJobCount++;
-          if (decision.accepted) matchedCount++; else rejectedCount++;
+          if (decision.accepted) {
+            matchedCount++;
+            await scheduleJobMatchNotification(job.id).catch(() => null);
+          } else rejectedCount++;
         }
         const [countedResults, acceptedTotal, rejectedTotal, newTotal] = await Promise.all([
           db.jobSearchResult.count({ where: { jobSearchRunId: runId } }),

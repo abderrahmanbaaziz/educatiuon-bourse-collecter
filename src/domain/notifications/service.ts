@@ -16,5 +16,6 @@ export async function scheduleNewCandidateNotification(scholarshipId:string){if(
 export async function scheduleCrawlFailureNotification(crawlJobId:string){if(!(await enabled("notifications.telegram.crawlFailures")))return null;return createDelivery("CRAWL_FAILED","CrawlJob",crawlJobId)}
 export async function scheduleTelegramTest(){return createDelivery("TEST","System",`test-${Date.now()}`,true)}
 export async function scheduleAggressiveReadyNotification(discoveryId:string){return createDelivery("AGGRESSIVE_READY","AggressiveDiscovery",discoveryId)}
+export async function scheduleJobMatchNotification(jobId:string){return createDelivery("JOB_MATCH","JobOpportunity",jobId,true)}
 
 export async function recoverPendingNotifications(){return db.notificationDelivery.findMany({where:{status:"PENDING"},select:{id:true}})}

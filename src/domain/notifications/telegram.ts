@@ -40,6 +40,22 @@ export function formatCrawlFailureMessage(job:{id:string;rootUrl:string;error:st
   return [`<b>Crawler failure</b>`,`Source: ${escapeTelegramHtml(job.source?.providerName??job.rootUrl)}`,`Job: <code>${escapeTelegramHtml(job.id)}</code>`,`Error: ${escapeTelegramHtml(job.error??"Unknown error")}`].join("\n").slice(0,4096);
 }
 
+export function formatJobMatchMessage(job:{title:string;company:string;location:string|null;description:string|null;applyUrl:string|null;workplaceType:string|null;employmentType:string|null;seniorityLevel:string|null;experienceRequired:string|null;postedAtLabel:string|null;matchedSkills:string[];aiReviewed:boolean;aiReviewReason:string|null}) {
+  const lines=["<b>New tech job match</b>","",`<b>${escapeTelegramHtml(job.title)}</b>`,escapeTelegramHtml(job.company)];
+  lines.push(`Location: ${escapeTelegramHtml(job.location??"Not stated")}`);
+  lines.push(`Workplace: ${escapeTelegramHtml(job.workplaceType??"Not stated")}`);
+  lines.push(`Employment: ${escapeTelegramHtml(job.employmentType??"Not stated")}`);
+  lines.push(`Experience level: ${escapeTelegramHtml(job.seniorityLevel??"Not stated")}`);
+  lines.push(`Experience required: ${escapeTelegramHtml(job.experienceRequired??"Not stated")}`);
+  lines.push(`Posted: ${escapeTelegramHtml(job.postedAtLabel??"Not stated")}`);
+  if(job.matchedSkills.length)lines.push(`Skills: ${escapeTelegramHtml(job.matchedSkills.slice(0,12).join(", "))}`);
+  if(job.description){const summary=job.description.replace(/\s+/g," ").trim().slice(0,700);lines.push("",`<b>Description</b>`,escapeTelegramHtml(summary)+(job.description.length>summary.length?"…":""));}
+  if(job.aiReviewed&&job.aiReviewReason)lines.push("",`AI location check: ${escapeTelegramHtml(job.aiReviewReason)}`);
+  let link=job.applyUrl!;try{const candidate=new URL(link);if(!["http:","https:"].includes(candidate.protocol))throw new Error("Unsupported URL");link=candidate.toString()}catch{return lines.join("\n").slice(0,4096)}
+  lines.push("",`<a href="${escapeTelegramAttribute(link)}">Open direct application</a>`);
+  return lines.join("\n").slice(0,4096);
+}
+
 export async function sendTelegramMessage(text:string) {
   if(!hasTelegramProvider)throw new Error("Telegram bot token and chat ID are not configured");
   const response=await fetch(`https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}/sendMessage`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:config.TELEGRAM_CHAT_ID,text,parse_mode:"HTML",link_preview_options:{is_disabled:true},...(config.TELEGRAM_MESSAGE_THREAD_ID?{message_thread_id:config.TELEGRAM_MESSAGE_THREAD_ID}:{})}),signal:AbortSignal.timeout(15000)});

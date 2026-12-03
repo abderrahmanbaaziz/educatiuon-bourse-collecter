@@ -1,3 +1,5 @@
+import { countryNameForCode, resolveListingCountryCodes, resolveRequestedCountryCodes } from "./locations";
+
 const technicalTerms = [
   "software", "developer", "engineer", "engineering", "frontend", "front-end", "backend", "back-end",
   "full stack", "full-stack", "devops", "sre", "cloud", "data scientist", "data engineer", "data analyst",
@@ -9,7 +11,7 @@ const technicalTerms = [
 const aggregatorHosts = ["linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "talent.com", "jooble.org", "google.com"];
 
 export type JobAccess = { status: "INTERNATIONAL_FRIENDLY" | "RESTRICTED" | "UNKNOWN"; reason: string; visaSponsorship: boolean | null };
-export type JobLocationDecision = { accepted: boolean; reason: string };
+export type JobLocationDecision = { accepted: boolean; reason: string; needsAiReview: boolean; matchedCountries: string[] };
 export type JobSearchLane = { query: string; location?: string };
 
 function normalized(value: string | null | undefined) {
@@ -102,21 +104,28 @@ export function evaluateJobLocation(input: {
   title?: string | null;
   accessStatus: JobAccess["status"];
 }): JobLocationDecision {
-  if (!input.requestedLocations.length) return { accepted: true, reason: "No location restriction was requested." };
+  if (!input.requestedLocations.length) return { accepted: true, reason: "No location restriction was requested.", needsAiReview: false, matchedCountries: [] };
   const listing = normalized(`${input.listingLocation ?? ""} ${input.title ?? ""}`);
+  const requestedCodes = resolveRequestedCountryCodes(input.requestedLocations);
+  const listingCodes = resolveListingCountryCodes(input.listingLocation);
+  const geographicMatches = [...listingCodes].filter((code) => requestedCodes.has(code));
+  if (geographicMatches.length) {
+    const names = geographicMatches.map(countryNameForCode);
+    return { accepted: true, reason: `The listing location resolves to ${names.join(", ")}.`, needsAiReview: false, matchedCountries: names };
+  }
   const matchesRequested = input.requestedLocations.some((location) => {
     const requested = normalized(location);
     if (!requested) return false;
     if (listing.includes(requested)) return true;
     return requested === "algeria" && listing.includes("algerian");
   });
-  if (matchesRequested) return { accepted: true, reason: "The listing matches a requested location." };
-  if (input.accessStatus === "INTERNATIONAL_FRIENDLY") return { accepted: true, reason: "The listing explicitly accepts international or worldwide applicants." };
+  if (matchesRequested) return { accepted: true, reason: "The listing matches a requested location.", needsAiReview: false, matchedCountries: [] };
+  if (input.accessStatus === "INTERNATIONAL_FRIENDLY") return { accepted: true, reason: "The listing explicitly accepts international or worldwide applicants.", needsAiReview: false, matchedCountries: [] };
   const requested = input.requestedLocations.join(", ");
   if (!normalized(input.listingLocation) || /not stated|unspecified|unknown/.test(normalized(input.listingLocation))) {
-    return { accepted: false, reason: `Location is not confirmed for ${requested}, and international eligibility is not explicit.` };
+    return { accepted: false, reason: `Location is not confirmed for ${requested}, and international eligibility is not explicit.`, needsAiReview: true, matchedCountries: [] };
   }
-  return { accepted: false, reason: `Listing location does not match ${requested}, and international eligibility is not explicit.` };
+  return { accepted: false, reason: `Listing location does not match ${requested}, and international eligibility is not explicit.`, needsAiReview: listingCodes.size === 0, matchedCountries: [] };
 }
 
 export function chooseApplyUrl(options: Array<{ title?: string; link: string }>, shareUrl?: string | null) {
