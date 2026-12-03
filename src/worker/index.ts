@@ -5,10 +5,12 @@ import {
   AUTOMATION_QUEUE,
   NOTIFICATION_QUEUE,
   AGGRESSIVE_QUEUE,
+  JOB_SEARCH_QUEUE,
   enqueueCrawl,
   enqueueAggressiveDiscovery,
   enqueueNotification,
   registerAutomationSchedules,
+  enqueueJobSearch,
 } from "@/lib/queue";
 import { config } from "@/lib/config";
 import { logger } from "@/lib/logger";
@@ -22,6 +24,7 @@ import { recoverPendingNotifications } from "@/domain/notifications/service";
 import { processAutomationTask } from "@/domain/automation/service";
 import { ensureTelegramWebhook } from "@/domain/notifications/telegram";
 import { processAggressiveDiscovery } from "@/domain/aggressive/service";
+import { processJobSearch } from "@/domain/jobs/service";
 
 async function main() {
   const connection = new IORedis(config.REDIS_URL, {
@@ -50,6 +53,9 @@ async function main() {
   }
   for (const discovery of await db.aggressiveDiscovery.findMany({ where: { status: { in: ["QUEUED", "SEARCHING", "CRAWLING", "AI_RUNNING"] } }, select: { id: true, status: true } })) {
     await enqueueAggressiveDiscovery(discovery.id, discovery.status === "AI_RUNNING" ? "ai" : "search").catch((error) => logger.warn({ discoveryId: discovery.id, error }, "Could not requeue aggressive discovery"));
+  }
+  for (const search of await db.jobSearchRun.findMany({ where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } })) {
+    await enqueueJobSearch(search.id).catch((error) => logger.warn({ jobSearchRunId: search.id, error }, "Could not requeue job search"));
   }
 
   const worker = new Worker(
@@ -91,6 +97,12 @@ async function main() {
     async (bullJob) => processAggressiveDiscovery(bullJob.data.discoveryId),
     { connection: aggressiveConnection, concurrency: 1 },
   );
+  const jobSearchConnection = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
+  const jobSearchWorker = new Worker(
+    JOB_SEARCH_QUEUE,
+    async (bullJob) => processJobSearch(bullJob.data.jobSearchRunId),
+    { connection: jobSearchConnection, concurrency: 1 },
+  );
 
   worker.on("completed", (job) =>
     logger.info({ jobId: job.id }, "Crawl completed"),
@@ -117,6 +129,7 @@ async function main() {
     logger.error({ jobId: job?.id, error: error.message }, "Aggressive discovery failed");
     if (job?.data.discoveryId && job.attemptsMade >= (job.opts.attempts ?? 1)) await db.aggressiveDiscovery.update({ where: { id: job.data.discoveryId }, data: { status: "FAILED", error: error.message, finishedAt: new Date() } }).catch(() => null);
   });
+  jobSearchWorker.on("failed", (job, error) => logger.error({ jobId: job?.id, error: error.message }, "Job search failed"));
   logger.info(
     { concurrency: config.CRAWLER_GLOBAL_CONCURRENCY },
     "Crawler worker ready",
@@ -124,8 +137,8 @@ async function main() {
 
   async function shutdown(signal: string) {
     logger.info({ signal }, "Stopping worker");
-    await Promise.all([worker.close(), notificationWorker.close(), automationWorker.close(), aggressiveWorker.close()]);
-    await Promise.all([connection.quit(), notificationConnection.quit(), automationConnection.quit(), aggressiveConnection.quit()]);
+    await Promise.all([worker.close(), notificationWorker.close(), automationWorker.close(), aggressiveWorker.close(), jobSearchWorker.close()]);
+    await Promise.all([connection.quit(), notificationConnection.quit(), automationConnection.quit(), aggressiveConnection.quit(), jobSearchConnection.quit()]);
     await db.$disconnect();
     process.exit(0);
   }

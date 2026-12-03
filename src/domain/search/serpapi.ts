@@ -16,7 +16,7 @@ const accounts = [
   { name: "secondary", key: config.SERPAPI_KEY_SECONDARY, allocation: 1000 },
 ].filter((item): item is { name: string; key: string; allocation: number } => Boolean(item.key));
 
-function billingMonth() { return new Date().toISOString().slice(0, 7); }
+export function billingMonth() { return new Date().toISOString().slice(0, 7); }
 
 export type SearchContext = { trigger?: "MANUAL" | "TELEGRAM" | "SCHEDULED_DOMAIN" | "SCHEDULED_GLOBAL"; requestLabel?: string };
 
@@ -27,7 +27,7 @@ export function isPotentialScholarshipResult(result: { title?: string; snippet?:
   return scholarship && !obviousNoise;
 }
 
-async function selectAccount() {
+export async function selectSerpAccount() {
   if (!accounts.length) throw new Error("No SerpAPI account is configured");
   const usage = await db.aPIUsage.groupBy({ by: ["account"], where: { provider: "serpapi", billingMonth: billingMonth() }, _sum: { requests: true } });
   const used = new Map(usage.map((row) => [row.account, row._sum.requests ?? 0]));
@@ -41,7 +41,7 @@ export async function runSerpSearch(query: string, language = "en", sourceId?: s
   if (paused?.value === true) throw new Error("Discovery is paused");
   const total = await db.aPIUsage.aggregate({ where: { provider: "serpapi", billingMonth: billingMonth() }, _sum: { requests: true } });
   if ((total._sum.requests ?? 0) >= config.SERPAPI_MONTHLY_BUDGET) throw new Error("Monthly SerpAPI budget is exhausted");
-  const account = await selectAccount();
+  const account = await selectSerpAccount();
   const searchQuery = await db.searchQuery.upsert({ where: { query_language: { query, language } }, update: {}, create: { query, language } });
   const run = await db.searchRun.create({ data: { searchQueryId: searchQuery.id, account: account.name, status: "RUNNING", trigger: context.trigger ?? "MANUAL", requestLabel: context.requestLabel?.slice(0, 120) } });
   try {

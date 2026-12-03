@@ -6,8 +6,9 @@ export const CRAWL_QUEUE = "crawl-investigations";
 export const NOTIFICATION_QUEUE = "notification-deliveries";
 export const AUTOMATION_QUEUE = "discovery-automation";
 export const AGGRESSIVE_QUEUE = "aggressive-discovery";
+export const JOB_SEARCH_QUEUE = "job-searches";
 
-const globalQueue = globalThis as unknown as { crawlRedis?: IORedis; crawlQueue?: Queue; notificationQueue?: Queue; automationQueue?: Queue; aggressiveQueue?: Queue };
+const globalQueue = globalThis as unknown as { crawlRedis?: IORedis; crawlQueue?: Queue; notificationQueue?: Queue; automationQueue?: Queue; aggressiveQueue?: Queue; jobSearchQueue?: Queue };
 function getQueue() {
   if (!globalQueue.crawlRedis) globalQueue.crawlRedis = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
   if (!globalQueue.crawlQueue) globalQueue.crawlQueue = new Queue(CRAWL_QUEUE, { connection: globalQueue.crawlRedis });
@@ -30,6 +31,22 @@ function getAggressiveQueue() {
   if (!globalQueue.crawlRedis) globalQueue.crawlRedis = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
   if (!globalQueue.aggressiveQueue) globalQueue.aggressiveQueue = new Queue(AGGRESSIVE_QUEUE, { connection: globalQueue.crawlRedis });
   return globalQueue.aggressiveQueue;
+}
+
+function getJobSearchQueue() {
+  if (!globalQueue.crawlRedis) globalQueue.crawlRedis = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
+  if (!globalQueue.jobSearchQueue) globalQueue.jobSearchQueue = new Queue(JOB_SEARCH_QUEUE, { connection: globalQueue.crawlRedis });
+  return globalQueue.jobSearchQueue;
+}
+
+export async function enqueueJobSearch(jobSearchRunId: string) {
+  return getJobSearchQueue().add("search", { jobSearchRunId }, {
+    jobId: jobSearchRunId,
+    attempts: 2,
+    backoff: { type: "exponential", delay: 30_000 },
+    removeOnComplete: { age: 30 * 24 * 3600, count: 500 },
+    removeOnFail: false,
+  });
 }
 
 export async function enqueueAggressiveDiscovery(discoveryId: string, phase: "search" | "ai" = "search") {

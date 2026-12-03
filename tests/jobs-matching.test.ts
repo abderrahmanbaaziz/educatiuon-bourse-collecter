@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { chooseApplyUrl, classifyJobAccess, postedAgeDays, scoreTechnicalJob } from "../src/domain/jobs/matching";
+
+describe("job matching", () => {
+  it("scores a technical title and requested skills", () => {
+    const result = scoreTechnicalJob({ title: "Senior Backend Engineer", description: "Build Node.js services with TypeScript", requestedSkills: ["Node.js", "TypeScript"] });
+    expect(result.isTechnical).toBe(true);
+    expect(result.matchedSkills).toEqual(expect.arrayContaining(["backend", "node.js", "typescript"]));
+  });
+
+  it("rejects obvious non-technical noise", () => {
+    expect(scoreTechnicalJob({ title: "Sales Account Executive", description: "Sell software subscriptions" }).isTechnical).toBe(false);
+  });
+
+  it("does not claim eligibility without evidence", () => {
+    expect(classifyJobAccess("Join our engineering team", "Paris, France").status).toBe("UNKNOWN");
+    expect(classifyJobAccess("Visa sponsorship is available", "Berlin")).toMatchObject({ status: "INTERNATIONAL_FRIENDLY", visaSponsorship: true });
+    expect(classifyJobAccess("Applicants must be authorized to work; no sponsorship", "New York").status).toBe("RESTRICTED");
+  });
+
+  it("prefers a company application page over an aggregator", () => {
+    expect(chooseApplyUrl([
+      { title: "LinkedIn", link: "https://www.linkedin.com/jobs/view/123" },
+      { title: "Company", link: "https://careers.example.com/jobs/123" },
+    ])).toBe("https://careers.example.com/jobs/123");
+  });
+
+  it("normalizes relative posting ages", () => {
+    expect(postedAgeDays("3 days ago")).toBe(3);
+    expect(postedAgeDays("2 weeks ago")).toBe(14);
+    expect(postedAgeDays("5 hours ago")).toBe(0);
+  });
+});

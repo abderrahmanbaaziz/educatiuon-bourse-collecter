@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 const navigation = [
   { href: "/", label: "Overview" },
   { href: "/scholarships", label: "Scholarships" },
+  { href: "/jobs", label: "Tech jobs" },
   { href: "/sources", label: "Sources" },
   { href: "/crawler", label: "Crawler" },
   { href: "/ai-history", label: "AI history" },
@@ -78,7 +79,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </details>
           <p className="current-section">{current?.label ?? "Study Worldwide"}</p>
           <div className="utility-actions">
-            <span className="utility-context">Scholarship operations</span>
+            <span className="utility-context">Opportunity operations</span>
             <form action="/api/auth/logout" method="post"><button className="sign-out" type="submit">Sign out</button></form>
           </div>
         </header>
