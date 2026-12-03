@@ -72,3 +72,17 @@ export function textMatchesAny(value: string | null | undefined, filters: string
   const text = normalized(value);
   return filters.some((filter) => text.includes(normalized(filter)));
 }
+
+export function hasEveryFacet(filters: string[], completeSet: string[]) {
+  const selected = new Set(filters.map(normalized));
+  return completeSet.every((option) => selected.has(normalized(option)));
+}
+
+export function textMatchesFacet(value: string | null | undefined, filters: string[], completeSet: string[]) {
+  if (!filters.length || hasEveryFacet(filters, completeSet)) return true;
+  return textMatchesAny(value, filters);
+}
+
+export function isEmptyGoogleJobsError(message: string | null | undefined) {
+  return /(?:hasn['’]?t|has not) returned any results|no (?:job )?results/i.test(message ?? "");
+}

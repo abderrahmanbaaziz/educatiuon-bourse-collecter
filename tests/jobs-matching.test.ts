@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseApplyUrl, classifyJobAccess, postedAgeDays, scoreTechnicalJob } from "../src/domain/jobs/matching";
+import { chooseApplyUrl, classifyJobAccess, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
 
 describe("job matching", () => {
   it("scores a technical title and requested skills", () => {
@@ -29,5 +29,16 @@ describe("job matching", () => {
     expect(postedAgeDays("3 days ago")).toBe(3);
     expect(postedAgeDays("2 weeks ago")).toBe(14);
     expect(postedAgeDays("5 hours ago")).toBe(0);
+  });
+
+  it("treats selecting every facet option as no restriction", () => {
+    expect(textMatchesFacet(null, ["Remote", "Hybrid", "On-site"], ["Remote", "Hybrid", "On-site"])).toBe(true);
+    expect(textMatchesFacet(null, ["Remote"], ["Remote", "Hybrid", "On-site"])).toBe(false);
+    expect(textMatchesFacet("Remote", ["Remote"], ["Remote", "Hybrid", "On-site"])).toBe(true);
+  });
+
+  it("recognizes a legitimate empty Google Jobs response", () => {
+    expect(isEmptyGoogleJobsError("Google hasn't returned any results for this query.")).toBe(true);
+    expect(isEmptyGoogleJobsError("Invalid API key")).toBe(false);
   });
 });

@@ -37,7 +37,7 @@ export function JobSearchConsole() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [resultMode, setResultMode] = useState<"matches" | "all" | "rejected">("matches");
+  const [resultMode, setResultMode] = useState<"matches" | "all" | "rejected">("all");
 
   const load = useCallback(async () => {
     try {

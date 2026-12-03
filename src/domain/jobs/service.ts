@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { billingMonth, selectSerpAccount } from "@/domain/search/serpapi";
-import { chooseApplyUrl, classifyJobAccess, postedAgeDays, scoreTechnicalJob, textMatchesAny } from "./matching";
+import { chooseApplyUrl, classifyJobAccess, hasEveryFacet, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
 
 const optionSchema = z.object({ title: z.string().optional(), link: z.string().url() });
 const jobSchema = z.object({
@@ -27,7 +27,7 @@ function providerId(job: SerpJob) {
 function buildQuery(run: { query: string; skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[] }) {
   const parts = [run.query];
   if (run.skills.length) parts.push(`(${run.skills.slice(0, 6).join(" OR ")})`);
-  if (run.workplaceTypes.some((value) => value.toLocaleLowerCase("en-US") === "remote")) parts.push("remote");
+  if (!hasEveryFacet(run.workplaceTypes, ["Remote", "Hybrid", "On-site"]) && run.workplaceTypes.some((value) => value.toLocaleLowerCase("en-US") === "remote")) parts.push("remote");
   if (run.employmentTypes.length === 1) parts.push(run.employmentTypes[0]);
   if (run.seniorityLevels.length === 1) parts.push(run.seniorityLevels[0]);
   return parts.join(" ");
@@ -48,9 +48,9 @@ function decide(run: { skills: string[]; workplaceTypes: string[]; employmentTyp
   const age = postedAgeDays(posted);
   let rejectionReason: string | null = null;
   if (!tech.isTechnical) rejectionReason = "The title and description do not contain enough technical-role evidence.";
-  else if (!textMatchesAny(workplace, run.workplaceTypes)) rejectionReason = `Workplace type does not match: ${run.workplaceTypes.join(", ")}.`;
-  else if (!textMatchesAny(employment, run.employmentTypes)) rejectionReason = `Employment type does not match: ${run.employmentTypes.join(", ")}.`;
-  else if (!textMatchesAny(seniority, run.seniorityLevels)) rejectionReason = `Seniority does not match: ${run.seniorityLevels.join(", ")}.`;
+  else if (!textMatchesFacet(workplace, run.workplaceTypes, ["Remote", "Hybrid", "On-site"])) rejectionReason = `Workplace type does not match: ${run.workplaceTypes.join(", ")}.`;
+  else if (!textMatchesFacet(employment, run.employmentTypes, ["Full-time", "Contract", "Internship"])) rejectionReason = `Employment type does not match: ${run.employmentTypes.join(", ")}.`;
+  else if (!textMatchesFacet(seniority, run.seniorityLevels, ["Entry", "Junior", "Mid", "Senior"])) rejectionReason = `Seniority does not match: ${run.seniorityLevels.join(", ")}.`;
   else if (run.postedWithinDays && age !== null && age > run.postedWithinDays) rejectionReason = `Posted more than ${run.postedWithinDays} days ago.`;
   else if (run.accessMode === "REQUIRE" && access.status !== "INTERNATIONAL_FRIENDLY") rejectionReason = access.status === "RESTRICTED" ? access.reason : "International or visa eligibility is not confirmed.";
   return { tech, access, workplace, employment, seniority, posted, accepted: !rejectionReason, rejectionReason };
@@ -67,7 +67,10 @@ async function fetchPage(query: string, location: string | undefined, nextPageTo
   await db.aPIUsage.create({ data: { provider: "serpapi", account: account.name, operation: response.ok ? "google_jobs" : "google_jobs_failed", billingMonth: billingMonth() } });
   if (!response.ok) throw new Error(`SerpAPI Google Jobs returned HTTP ${response.status}`);
   const payload = responseSchema.parse(await response.json());
-  if (payload.error) throw new Error(payload.error);
+  if (payload.error) {
+    if (isEmptyGoogleJobsError(payload.error)) return { ...payload, jobs_results: [], serpapi_pagination: undefined };
+    throw new Error(payload.error);
+  }
   return payload;
 }
 
