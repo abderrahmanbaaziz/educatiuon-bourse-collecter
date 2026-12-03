@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { billingMonth, selectSerpAccount } from "@/domain/search/serpapi";
-import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
+import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, isRetryableJobSearchError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
 
 const optionSchema = z.object({ title: z.string().optional(), link: z.string().url() });
 const jobSchema = z.object({
@@ -56,15 +56,23 @@ async function fetchPage(query: string, location: string | undefined, nextPageTo
   const params = new URLSearchParams({ engine: "google_jobs", q: query, hl: "en", api_key: account.key, output: "json" });
   if (location) params.set("location", location);
   if (nextPageToken) params.set("next_page_token", nextPageToken);
-  const response = await fetch(`https://serpapi.com/search?${params}`, { signal: AbortSignal.timeout(45_000) });
-  await db.aPIUsage.create({ data: { provider: "serpapi", account: account.name, operation: response.ok ? "google_jobs" : "google_jobs_failed", billingMonth: billingMonth() } });
-  if (!response.ok) throw new Error(`SerpAPI Google Jobs returned HTTP ${response.status}`);
-  const payload = responseSchema.parse(await response.json());
-  if (payload.error) {
-    if (isEmptyGoogleJobsError(payload.error)) return { ...payload, jobs_results: [], serpapi_pagination: undefined };
-    throw new Error(payload.error);
+  let operation = "google_jobs_failed";
+  try {
+    const response = await fetch(`https://serpapi.com/search?${params}`, { signal: AbortSignal.timeout(60_000) });
+    if (!response.ok) throw new Error(`SerpAPI Google Jobs returned HTTP ${response.status}`);
+    const payload = responseSchema.parse(await response.json());
+    if (payload.error) {
+      if (isEmptyGoogleJobsError(payload.error)) {
+        operation = "google_jobs";
+        return { ...payload, jobs_results: [], serpapi_pagination: undefined };
+      }
+      throw new Error(payload.error);
+    }
+    operation = "google_jobs";
+    return payload;
+  } finally {
+    await db.aPIUsage.create({ data: { provider: "serpapi", account: account.name, operation, billingMonth: billingMonth() } });
   }
-  return payload;
 }
 
 export async function processJobSearch(runId: string) {
@@ -85,6 +93,7 @@ export async function processJobSearch(runId: string) {
     let rejectedCount = existingResults.filter((result) => !result.accepted).length;
     let newJobCount = existingResults.filter((result) => result.isNew).length;
     let searchesThisAttempt = 0;
+    const failedLanes = new Set<string>();
     const maxPaidPages = Math.min(40, Math.max(8, Math.ceil(run.maxResults / 10) * 4));
 
     while (resultCount < run.maxResults && searchesThisAttempt < maxPaidPages && states.some((state) => !state.done)) {
@@ -92,8 +101,27 @@ export async function processJobSearch(runId: string) {
         if (state.done || resultCount >= run.maxResults || searchesThisAttempt >= maxPaidPages) continue;
         const live = await db.jobSearchRun.findUnique({ where: { id: runId }, select: { status: true } });
         if (!live || live.status === "CANCELLED") return;
-        const page = await fetchPage(state.query, state.location, state.token);
-        paidSearchCount++; searchesThisAttempt++; state.pages++;
+        let page: Awaited<ReturnType<typeof fetchPage>> | null = null;
+        let pageError: unknown;
+        for (let attempt = 0; attempt < 2 && searchesThisAttempt < maxPaidPages; attempt++) {
+          paidSearchCount++; searchesThisAttempt++;
+          try {
+            page = await fetchPage(state.query, state.location, state.token);
+            break;
+          } catch (error) {
+            pageError = error;
+            if (!isRetryableJobSearchError(error) || attempt === 1) break;
+            await new Promise((resolve) => setTimeout(resolve, 1_500 * (attempt + 1)));
+          }
+        }
+        if (!page) {
+          if (!isRetryableJobSearchError(pageError)) throw pageError;
+          state.done = true;
+          failedLanes.add(`${state.query}|${state.location ?? "worldwide"}`);
+          await db.jobSearchRun.update({ where: { id: runId }, data: { paidSearchCount } });
+          continue;
+        }
+        state.pages++;
         state.token = page.serpapi_pagination?.next_page_token;
         state.done = !state.token || page.jobs_results.length === 0 || state.pages >= 3;
         for (const raw of page.jobs_results) {
@@ -136,9 +164,10 @@ export async function processJobSearch(runId: string) {
       }
     }
     resultCount = await db.jobSearchResult.count({ where: { jobSearchRunId: runId } });
+    const skippedNote = failedLanes.size ? ` ${failedLanes.size} search ${failedLanes.size === 1 ? "lane was" : "lanes were"} skipped after temporary provider failures.` : "";
     const completionNote = resultCount >= run.maxResults
-      ? `Reached the target with ${resultCount} unique, previously unseen job links.`
-      : `Collected ${resultCount} unique, previously unseen job links after ${searchesThisAttempt} search pages; the available query lanes were exhausted.`;
+      ? `Reached the target with ${resultCount} unique, previously unseen job links.${skippedNote}`
+      : `Collected ${resultCount} unique, previously unseen job links after ${searchesThisAttempt} paid requests; the available query lanes were exhausted.${skippedNote}`;
     await db.jobSearchRun.update({ where: { id: runId }, data: { status: "COMPLETED", paidSearchCount, resultCount, matchedCount, rejectedCount, newJobCount, completionNote, finishedAt: new Date() } });
   } catch (error) {
     await db.jobSearchRun.update({ where: { id: runId }, data: { status: "FAILED", error: error instanceof Error ? error.message.slice(0, 1000) : String(error), finishedAt: new Date() } });

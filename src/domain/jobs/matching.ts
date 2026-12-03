@@ -159,3 +159,8 @@ export function textMatchesFacet(value: string | null | undefined, filters: stri
 export function isEmptyGoogleJobsError(message: string | null | undefined) {
   return /(?:hasn['’]?t|has not) returned any results|no (?:job )?results/i.test(message ?? "");
 }
+
+export function isRetryableJobSearchError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /timeout|timed out|aborted|fetch failed|econnreset|socket hang up|http (?:408|429|5\d\d)/i.test(message);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
+import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, isRetryableJobSearchError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
 
 describe("job matching", () => {
   it("scores a technical title and requested skills", () => {
@@ -40,6 +40,12 @@ describe("job matching", () => {
   it("recognizes a legitimate empty Google Jobs response", () => {
     expect(isEmptyGoogleJobsError("Google hasn't returned any results for this query.")).toBe(true);
     expect(isEmptyGoogleJobsError("Invalid API key")).toBe(false);
+  });
+
+  it("retries transient search transport failures only", () => {
+    expect(isRetryableJobSearchError(new Error("The operation was aborted due to timeout"))).toBe(true);
+    expect(isRetryableJobSearchError(new Error("SerpAPI Google Jobs returned HTTP 429"))).toBe(true);
+    expect(isRetryableJobSearchError(new Error("Invalid API key"))).toBe(false);
   });
 
   it("enforces the requested country while retaining explicit worldwide roles", () => {
