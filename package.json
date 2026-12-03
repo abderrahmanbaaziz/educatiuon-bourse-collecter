@@ -18,6 +18,8 @@
     "db:setup": "npm run db:migrate && npm run db:seed"
   },
   "dependencies": {
+    "@atlaskit/form": "^18.3.5",
+    "@atlaskit/select": "^23.3.5",
     "@prisma/client": "6.19.1",
     "bullmq": "6.7.8",
     "cheerio": "1.1.2",

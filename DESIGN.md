@@ -226,6 +226,10 @@ Corners are compact and architectural: 4px for badges and small controls, 7px fo
 
 ## Components
 
+### Approved Component References
+
+- **Multi-select:** [Atlassian Design System — Select examples](https://atlassian.design/components/select/examples). Use the Atlaskit `Select` multi-select pattern for long, multi-choice lists such as job-search countries: persistent label, removable selected values, keyboard navigation, clear action, and in-field search. Keep Atlassian's interaction and accessibility behavior, while adapting color, borders, type, and focus treatment to the Study Worldwide tokens in this document.
+
 ### Buttons
 
 - **Shape:** Compact, gently squared controls with a 7px radius and a minimum 40px height; mobile primary controls increase to 42px.

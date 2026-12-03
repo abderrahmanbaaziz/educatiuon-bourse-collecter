@@ -1,6 +1,8 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { Label } from "@atlaskit/form/label/default";
+import Select from "@atlaskit/select/default";
 
 type Job = {
   id: string; title: string; company: string; location: string | null; source: string | null; description: string | null;
@@ -10,6 +12,7 @@ type Job = {
   aiReviewed: boolean; aiMatch: boolean | null; aiReviewReason: string | null;
 };
 type CountryOption = { code: string; name: string; nativeName: string };
+type CountrySelectOption = { label: string; value: string };
 type SearchResult = { id: string; position: number; locationQuery: string | null; accepted: boolean; rejectionReason: string | null; job: Job };
 type SearchRun = {
   id: string; query: string; locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[];
@@ -36,7 +39,6 @@ function FilterChecks({ legend, name, values }: { legend: string; name: string; 
 
 function LocationSelector({ selected, onChange }: { selected: string[]; onChange: (locations: string[]) => void }) {
   const [countries, setCountries] = useState<CountryOption[]>([{ code: "DZ", name: "Algeria", nativeName: "الجزائر" }]);
-  const [query, setQuery] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -47,28 +49,43 @@ function LocationSelector({ selected, onChange }: { selected: string[]; onChange
     return () => controller.abort();
   }, []);
 
-  const visible = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase("en-US");
-    return needle ? countries.filter((country) => `${country.name} ${country.nativeName} ${country.code}`.toLocaleLowerCase("en-US").includes(needle)) : countries;
-  }, [countries, query]);
-
-  function toggle(country: string) {
-    onChange(selected.includes(country) ? selected.filter((item) => item !== country) : [...selected, country]);
-  }
+  const options = useMemo<CountrySelectOption[]>(() => countries.map((country) => ({
+    label: country.nativeName !== country.name ? `${country.name} — ${country.nativeName}` : country.name,
+    value: country.name,
+  })), [countries]);
+  const value = useMemo(() => options.filter((option) => selected.includes(option.value)), [options, selected]);
 
   return <div className="job-location-field job-wide">
-    <span className="job-field-label">Locations <small>Select one or more countries; cities and provinces are resolved automatically.</small></span>
-    <details className="location-picker">
-      <summary>{selected.length ? selected.join(", ") : "Any location"}<span>{selected.length} selected</span></summary>
-      <div className="location-picker-menu">
-        <label className="location-search"><span className="sr-only">Search countries</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search countries" /></label>
-        <div className="location-options" role="group" aria-label="Available countries">
-          {visible.map((country) => <label key={country.code}><input type="checkbox" checked={selected.includes(country.name)} onChange={() => toggle(country.name)} /><span><strong>{country.name}</strong>{country.nativeName !== country.name && <small>{country.nativeName}</small>}</span></label>)}
-          {!visible.length && <p>No countries match “{query}”.</p>}
-        </div>
-        <div className="location-picker-footer"><span>{selected.length} countr{selected.length === 1 ? "y" : "ies"} selected</span><button type="button" className="text-action" onClick={() => onChange([])}>Clear</button></div>
-      </div>
-    </details>
+    <Label htmlFor="job-location-selector">Locations</Label>
+    <p className="job-field-help">Select one or more countries; cities and provinces are resolved automatically.</p>
+    <Select<CountrySelectOption, true>
+      inputId="job-location-selector"
+      instanceId="job-location-selector"
+      testId="job-location-selector"
+      options={options}
+      value={value}
+      onChange={(next) => onChange(next.map((option) => option.value))}
+      isMulti
+      isSearchable
+      isClearable
+      closeMenuOnSelect={false}
+      clearControlLabel="Clear selected countries"
+      placeholder="Search and select countries"
+      noOptionsMessage={({ inputValue }) => inputValue ? `No countries match “${inputValue}”.` : "No countries available."}
+      styles={{
+        control: (provided, state) => ({ ...provided, minHeight: 42, borderRadius: 7, borderColor: state.isFocused ? "#7b5c28" : "#cfc4b3", backgroundColor: "#ffffff", boxShadow: state.isFocused ? "0 0 0 1px #7b5c28" : "none", ":hover": { borderColor: state.isFocused ? "#7b5c28" : "#8f8373" } }),
+        menu: (provided) => ({ ...provided, zIndex: 40, border: "1px solid #cfc4b3", borderRadius: 7, overflow: "hidden", boxShadow: "0 12px 24px rgba(41, 38, 32, 0.12)" }),
+        menuList: (provided) => ({ ...provided, paddingBlock: 4, maxHeight: 280 }),
+        option: (provided, state) => ({ ...provided, color: "#1d1c1a", backgroundColor: state.isSelected ? "#f2e9d9" : state.isFocused ? "#f5f1e8" : "#ffffff", ":active": { backgroundColor: "#f2e9d9" } }),
+        multiValue: (provided) => ({ ...provided, border: "1px solid #e5ded2", borderRadius: 4, backgroundColor: "#f5f1e8" }),
+        multiValueLabel: (provided) => ({ ...provided, color: "#292620", fontWeight: 600 }),
+        multiValueRemove: (provided) => ({ ...provided, color: "#514b43", ":hover": { color: "#a4382b", backgroundColor: "#f9e9e6" } }),
+        placeholder: (provided) => ({ ...provided, color: "#6d655a" }),
+        input: (provided) => ({ ...provided, color: "#1d1c1a" }),
+        dropdownIndicator: (provided) => ({ ...provided, color: "#6d655a", ":hover": { color: "#292620" } }),
+        clearIndicator: (provided) => ({ ...provided, color: "#6d655a", ":hover": { color: "#a4382b" } }),
+      }}
+    />
     <input type="hidden" name="locations" value={selected.join(",")} />
   </div>;
 }
