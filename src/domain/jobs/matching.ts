@@ -9,6 +9,7 @@ const technicalTerms = [
 const aggregatorHosts = ["linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "talent.com", "jooble.org", "google.com"];
 
 export type JobAccess = { status: "INTERNATIONAL_FRIENDLY" | "RESTRICTED" | "UNKNOWN"; reason: string; visaSponsorship: boolean | null };
+export type JobLocationDecision = { accepted: boolean; reason: string };
 
 function normalized(value: string | null | undefined) {
   return (value ?? "").toLocaleLowerCase("en-US").replace(/\s+/g, " ");
@@ -44,6 +45,29 @@ export function classifyJobAccess(description: string | null | undefined, locati
   if (sponsored.test(text)) return { status: "INTERNATIONAL_FRIENDLY", reason: "The listing explicitly mentions visa sponsorship or relocation support.", visaSponsorship: true };
   if (worldwide.test(text)) return { status: "INTERNATIONAL_FRIENDLY", reason: "The listing explicitly accepts worldwide or international applicants.", visaSponsorship: null };
   return { status: "UNKNOWN", reason: "The listing does not clearly state international or visa eligibility.", visaSponsorship: null };
+}
+
+export function evaluateJobLocation(input: {
+  requestedLocations: string[];
+  listingLocation?: string | null;
+  title?: string | null;
+  accessStatus: JobAccess["status"];
+}): JobLocationDecision {
+  if (!input.requestedLocations.length) return { accepted: true, reason: "No location restriction was requested." };
+  const listing = normalized(`${input.listingLocation ?? ""} ${input.title ?? ""}`);
+  const matchesRequested = input.requestedLocations.some((location) => {
+    const requested = normalized(location);
+    if (!requested) return false;
+    if (listing.includes(requested)) return true;
+    return requested === "algeria" && listing.includes("algerian");
+  });
+  if (matchesRequested) return { accepted: true, reason: "The listing matches a requested location." };
+  if (input.accessStatus === "INTERNATIONAL_FRIENDLY") return { accepted: true, reason: "The listing explicitly accepts international or worldwide applicants." };
+  const requested = input.requestedLocations.join(", ");
+  if (!normalized(input.listingLocation) || /not stated|unspecified|unknown/.test(normalized(input.listingLocation))) {
+    return { accepted: false, reason: `Location is not confirmed for ${requested}, and international eligibility is not explicit.` };
+  }
+  return { accepted: false, reason: `Listing location does not match ${requested}, and international eligibility is not explicit.` };
 }
 
 export function chooseApplyUrl(options: Array<{ title?: string; link: string }>, shareUrl?: string | null) {

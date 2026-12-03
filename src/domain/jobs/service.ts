@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { billingMonth, selectSerpAccount } from "@/domain/search/serpapi";
-import { chooseApplyUrl, classifyJobAccess, hasEveryFacet, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
+import { chooseApplyUrl, classifyJobAccess, evaluateJobLocation, hasEveryFacet, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
 
 const optionSchema = z.object({ title: z.string().optional(), link: z.string().url() });
 const jobSchema = z.object({
@@ -38,16 +38,18 @@ function getDetected(job: SerpJob, key: string): string | null {
   return typeof value === "string" ? value : typeof value === "boolean" && value ? key.replaceAll("_", " ") : null;
 }
 
-function decide(run: { skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[]; postedWithinDays: number | null; accessMode: string }, job: SerpJob) {
+function decide(run: { locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[]; postedWithinDays: number | null; accessMode: string }, job: SerpJob) {
   const tech = scoreTechnicalJob({ title: job.title, description: job.description, requestedSkills: run.skills });
   const access = classifyJobAccess(job.description, job.location);
-  const workplace = getDetected(job, "work_from_home") ?? job.extensions.find((value) => /remote|hybrid|on.?site/i.test(value)) ?? null;
+  const workplace = getDetected(job, "work_from_home") ?? job.extensions.find((value) => /remote|hybrid|on.?site/i.test(value)) ?? [job.title, job.description].find((value) => /remote|hybrid|on.?site/i.test(value ?? ""))?.match(/remote|hybrid|on.?site/i)?.[0] ?? null;
   const employment = getDetected(job, "schedule_type") ?? job.extensions.find((value) => /full.?time|part.?time|contract|internship|temporary/i.test(value)) ?? null;
   const seniority = job.extensions.find((value) => /intern|entry|junior|associate|mid|senior|lead|director|executive/i.test(value)) ?? null;
   const posted = getDetected(job, "posted_at") ?? job.extensions.find((value) => /ago|today|just posted/i.test(value)) ?? null;
   const age = postedAgeDays(posted);
+  const location = evaluateJobLocation({ requestedLocations: run.locations, listingLocation: job.location, title: job.title, accessStatus: access.status });
   let rejectionReason: string | null = null;
   if (!tech.isTechnical) rejectionReason = "The title and description do not contain enough technical-role evidence.";
+  else if (!location.accepted) rejectionReason = location.reason;
   else if (!textMatchesFacet(workplace, run.workplaceTypes, ["Remote", "Hybrid", "On-site"])) rejectionReason = `Workplace type does not match: ${run.workplaceTypes.join(", ")}.`;
   else if (!textMatchesFacet(employment, run.employmentTypes, ["Full-time", "Contract", "Internship"])) rejectionReason = `Employment type does not match: ${run.employmentTypes.join(", ")}.`;
   else if (!textMatchesFacet(seniority, run.seniorityLevels, ["Entry", "Junior", "Mid", "Senior"])) rejectionReason = `Seniority does not match: ${run.seniorityLevels.join(", ")}.`;

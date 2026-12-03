@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseApplyUrl, classifyJobAccess, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
+import { chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
 
 describe("job matching", () => {
   it("scores a technical title and requested skills", () => {
@@ -40,5 +40,12 @@ describe("job matching", () => {
   it("recognizes a legitimate empty Google Jobs response", () => {
     expect(isEmptyGoogleJobsError("Google hasn't returned any results for this query.")).toBe(true);
     expect(isEmptyGoogleJobsError("Invalid API key")).toBe(false);
+  });
+
+  it("enforces the requested country while retaining explicit worldwide roles", () => {
+    expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Algiers, Algeria", title: "Software Engineer", accessStatus: "UNKNOWN" }).accepted).toBe(true);
+    expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: null, title: "Remote eligible in Bulgaria", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: false });
+    expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Berlin, Germany", title: "Backend Engineer", accessStatus: "INTERNATIONAL_FRIENDLY" }).accepted).toBe(true);
+    expect(evaluateJobLocation({ requestedLocations: ["Algeria"], listingLocation: "Paris, France", title: "Frontend Engineer", accessStatus: "UNKNOWN" })).toMatchObject({ accepted: false });
   });
 });
