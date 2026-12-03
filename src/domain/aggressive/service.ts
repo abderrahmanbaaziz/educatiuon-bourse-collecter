@@ -4,7 +4,7 @@ import { config, hasAIProvider } from "@/lib/config";
 import { enqueueAggressiveDiscovery, enqueueCrawl } from "@/lib/queue";
 import { assertPublicUrl, sameSite } from "@/domain/crawler/url-policy";
 import { generateAggressiveQueries } from "./query-generator";
-import { createSearchBrowser, type SearchEngine } from "./search-browser";
+import type { SearchEngine } from "./search-browser";
 import { scheduleAggressiveReadyNotification } from "@/domain/notifications/service";
 
 const activeStatuses = ["QUEUED", "SEARCHING", "CRAWLING", "AI_RUNNING"] as const;
@@ -54,6 +54,9 @@ export async function processAggressiveDiscovery(discoveryId: string) {
   if (discovery.status === "AI_RUNNING") return queueApprovedAiCrawls(discoveryId);
   if (discovery.status !== "CRAWLING") {
     await db.aggressiveDiscovery.update({ where: { id: discoveryId }, data: { status: "SEARCHING", startedAt: discovery.startedAt ?? new Date(), error: null } });
+    // Playwright only exists in the worker image. Keep it out of the web/API
+    // module graph so reading or creating campaigns never loads browser assets.
+    const { createSearchBrowser } = await import("./search-browser");
     const browser = await createSearchBrowser();
     try {
     const queries = await db.aggressiveQuery.findMany({ where: { aggressiveDiscoveryId: discoveryId, status: { in: ["PENDING", "RUNNING"] } }, orderBy: { createdAt: "asc" } });
