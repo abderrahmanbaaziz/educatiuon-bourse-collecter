@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { createAggressiveDiscovery } from "@/domain/aggressive/service";
+import { createAggressiveDiscovery } from "@/domain/aggressive/commands";
 
 export const dynamic = "force-dynamic";
 
