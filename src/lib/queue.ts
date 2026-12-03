@@ -5,8 +5,9 @@ import { config, hasTelegramProvider, hasTelegramWebhook } from "./config";
 export const CRAWL_QUEUE = "crawl-investigations";
 export const NOTIFICATION_QUEUE = "notification-deliveries";
 export const AUTOMATION_QUEUE = "discovery-automation";
+export const AGGRESSIVE_QUEUE = "aggressive-discovery";
 
-const globalQueue = globalThis as unknown as { crawlRedis?: IORedis; crawlQueue?: Queue; notificationQueue?: Queue; automationQueue?: Queue };
+const globalQueue = globalThis as unknown as { crawlRedis?: IORedis; crawlQueue?: Queue; notificationQueue?: Queue; automationQueue?: Queue; aggressiveQueue?: Queue };
 function getQueue() {
   if (!globalQueue.crawlRedis) globalQueue.crawlRedis = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
   if (!globalQueue.crawlQueue) globalQueue.crawlQueue = new Queue(CRAWL_QUEUE, { connection: globalQueue.crawlRedis });
@@ -23,6 +24,22 @@ export function getAutomationQueue() {
   if (!globalQueue.crawlRedis) globalQueue.crawlRedis = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
   if (!globalQueue.automationQueue) globalQueue.automationQueue = new Queue(AUTOMATION_QUEUE, { connection: globalQueue.crawlRedis });
   return globalQueue.automationQueue;
+}
+
+function getAggressiveQueue() {
+  if (!globalQueue.crawlRedis) globalQueue.crawlRedis = new IORedis(config.REDIS_URL, { maxRetriesPerRequest: null });
+  if (!globalQueue.aggressiveQueue) globalQueue.aggressiveQueue = new Queue(AGGRESSIVE_QUEUE, { connection: globalQueue.crawlRedis });
+  return globalQueue.aggressiveQueue;
+}
+
+export async function enqueueAggressiveDiscovery(discoveryId: string, phase: "search" | "ai" = "search") {
+  return getAggressiveQueue().add("discover", { discoveryId, phase }, {
+    jobId: `${discoveryId}-${phase}`,
+    attempts: 2,
+    backoff: { type: "exponential", delay: 30_000 },
+    removeOnComplete: { age: 30 * 24 * 3600, count: 500 },
+    removeOnFail: false,
+  });
 }
 
 export async function enqueueCrawl(crawlJobId: string) {

@@ -8,6 +8,7 @@ dist-worker
 *.log
 *.tsbuildinfo
 playwright/.cache
+artifacts/aggressive-*.png
 server/
 .impeccable/*
 !.impeccable/design.json

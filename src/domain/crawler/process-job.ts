@@ -13,6 +13,7 @@ import { extractionPrompt, navigationPrompt } from "../ai/prompts";
 import { scheduleCrawlFailureNotification } from "../notifications/service";
 import { scheduleNewCandidateNotification } from "../notifications/service";
 import { evaluateAlgeriaGate } from "../scholarships/algeria-gate";
+import { reconcileAggressiveCrawl } from "../aggressive/service";
 
 const scholarshipTerms = /scholar|bourse|fellowship|grant|funding|erasmus/i;
 
@@ -72,6 +73,7 @@ export async function processCrawlJob(crawlJobId: string) {
   if (!initial) throw new Error("Crawl job not found");
   if (initial.status === "CANCELLED" || initial.source?.enabled === false) {
     await db.crawlJob.update({ where: { id: crawlJobId }, data: { status: "CANCELLED", finishedAt: new Date(), error: "Stopped because this website is disabled" } });
+    await reconcileAggressiveCrawl(crawlJobId);
     return;
   }
   const job = await db.crawlJob.update({ where: { id: crawlJobId }, data: { status: "ACTIVE", startedAt: new Date(), error: null } });
@@ -83,6 +85,7 @@ export async function processCrawlJob(crawlJobId: string) {
           db.crawlJob.update({ where: { id: crawlJobId }, data: { status: "CANCELLED", finishedAt: new Date(), error: "Stopped by administrator" } }),
           db.crawlFrontier.updateMany({ where: { crawlJobId, status: { in: ["PENDING", "PROCESSING"] } }, data: { status: "SKIPPED", lastError: "Stopped by administrator" } }),
         ]);
+        await reconcileAggressiveCrawl(crawlJobId);
         return;
       }
       const current = await db.crawlFrontier.findFirst({ where: { crawlJobId, status: "PENDING" }, orderBy: { createdAt: "asc" } });
@@ -113,7 +116,7 @@ export async function processCrawlJob(crawlJobId: string) {
         });
 
         let selected = xmlDocument ? page.links.slice(0, config.CRAWLER_MAX_CHILD_URLS) : rankRelevantLinks(page.links, config.CRAWLER_MAX_CHILD_URLS);
-        if (hasAIProvider && page.content.length > 100 && contentChanged) {
+        if (job.aiEnabled && hasAIProvider && page.content.length > 100 && (contentChanged || job.forceAiExtraction)) {
           const decision = await invokeStructuredAI("CRAWL_NAVIGATION", navigationPrompt, {
             goal: "Find complete official scholarship eligibility, funding, deadline, and application information",
             url: resolvedUrl, title: page.title, content: page.content.slice(0, 30000), links: page.links,
@@ -148,10 +151,12 @@ export async function processCrawlJob(crawlJobId: string) {
       }
     }
     await db.crawlJob.update({ where: { id: crawlJobId }, data: { status: "SUCCEEDED", finishedAt: new Date() } });
+    await reconcileAggressiveCrawl(crawlJobId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await db.crawlJob.update({ where: { id: crawlJobId }, data: { status: "FAILED", error: message, finishedAt: new Date() } });
     await scheduleCrawlFailureNotification(crawlJobId).catch((notificationError) => logger.warn({ crawlJobId, notificationError }, "Could not schedule crawl failure notification"));
+    await reconcileAggressiveCrawl(crawlJobId);
     throw error;
   }
 }

@@ -12,6 +12,7 @@ const navigation = [
   { href: "/crawler", label: "Crawler" },
   { href: "/ai-history", label: "AI history" },
   { href: "/search", label: "Search queries" },
+  { href: "/aggressive-scrape", label: "Aggressive scrape" },
   { href: "/settings", label: "Settings" },
 ];
 

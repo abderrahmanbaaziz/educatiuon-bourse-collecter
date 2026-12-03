@@ -86,6 +86,22 @@ enum ApplicationStatus {
   CLOSED
   UNKNOWN
 }
+enum AggressiveStatus {
+  QUEUED
+  SEARCHING
+  CRAWLING
+  READY_FOR_AI
+  AI_RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+enum AggressiveQueryStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
 
 model Source {
   id                 String @id @default(cuid())
@@ -134,6 +150,8 @@ model CrawlJob {
   maxDepth     Int
   pageLimit    Int
   visitedCount Int @default(0)
+  aiEnabled    Boolean @default(true)
+  forceAiExtraction Boolean @default(false)
   error        String?
   startedAt    DateTime?
   finishedAt   DateTime?
@@ -142,7 +160,78 @@ model CrawlJob {
   frontier     CrawlFrontier[]
   searchResults SearchResult[]
   scholarships Scholarship[]
+  aggressiveDiscoveryResults AggressiveResult[] @relation("AggressiveDiscoveryCrawl")
+  aggressiveAiResults AggressiveResult[] @relation("AggressiveAiCrawl")
   @@index([status, createdAt])
+}
+
+model AggressiveDiscovery {
+  id                  String @id @default(cuid())
+  request             String
+  queryTarget         Int
+  engines             String[]
+  status              AggressiveStatus @default(QUEUED)
+  generatedQueryCount Int @default(0)
+  executedQueryCount  Int @default(0)
+  failedQueryCount    Int @default(0)
+  resultCount         Int @default(0)
+  uniqueUrlCount      Int @default(0)
+  uniqueDomainCount   Int @default(0)
+  crawlQueuedCount    Int @default(0)
+  crawlCompletedCount Int @default(0)
+  aiQueuedCount       Int @default(0)
+  aiCompletedCount    Int @default(0)
+  startedAt           DateTime?
+  searchFinishedAt    DateTime?
+  crawlFinishedAt     DateTime?
+  aiApprovedAt        DateTime?
+  finishedAt          DateTime?
+  error               String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  queries             AggressiveQuery[]
+  results             AggressiveResult[]
+  @@index([status, createdAt])
+}
+
+model AggressiveQuery {
+  id                    String @id @default(cuid())
+  aggressiveDiscoveryId String
+  discovery             AggressiveDiscovery @relation(fields: [aggressiveDiscoveryId], references: [id], onDelete: Cascade)
+  query                 String
+  language              String
+  engine                String
+  status                AggressiveQueryStatus @default(PENDING)
+  resultCount           Int @default(0)
+  newUrlCount           Int @default(0)
+  error                 String?
+  startedAt             DateTime?
+  finishedAt            DateTime?
+  createdAt             DateTime @default(now())
+  @@unique([aggressiveDiscoveryId, query])
+  @@index([aggressiveDiscoveryId, status])
+}
+
+model AggressiveResult {
+  id                    String @id @default(cuid())
+  aggressiveDiscoveryId String
+  discovery             AggressiveDiscovery @relation(fields: [aggressiveDiscoveryId], references: [id], onDelete: Cascade)
+  url                   String
+  canonicalUrl          String
+  domain                String
+  title                 String?
+  snippet               String?
+  queryIds              String[] @default([])
+  occurrences           Int @default(1)
+  crawlError            String?
+  discoveryCrawlJobId   String?
+  discoveryCrawlJob     CrawlJob? @relation("AggressiveDiscoveryCrawl", fields: [discoveryCrawlJobId], references: [id], onDelete: SetNull)
+  aiCrawlJobId          String?
+  aiCrawlJob            CrawlJob? @relation("AggressiveAiCrawl", fields: [aiCrawlJobId], references: [id], onDelete: SetNull)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  @@unique([aggressiveDiscoveryId, canonicalUrl])
+  @@index([aggressiveDiscoveryId, domain])
 }
 
 model CrawlFrontier {
