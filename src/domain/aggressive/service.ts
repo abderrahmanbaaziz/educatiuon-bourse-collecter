@@ -41,7 +41,8 @@ export async function processAggressiveDiscovery(discoveryId: string) {
       if (!live || live.status === "CANCELLED") return;
       await db.aggressiveQuery.update({ where: { id: query.id }, data: { status: "RUNNING", startedAt: new Date(), error: null } });
       try {
-        const results = await browser.search(query.engine as SearchEngine, query.query);
+        const outcome = await browser.search(query.engine as SearchEngine, query.query);
+        const results = outcome.results;
         let newUrls = 0;
         for (const result of results) {
           const exists = await db.aggressiveResult.findUnique({ where: { aggressiveDiscoveryId_canonicalUrl: { aggressiveDiscoveryId: discoveryId, canonicalUrl: result.canonicalUrl } }, select: { id: true } });
@@ -53,7 +54,7 @@ export async function processAggressiveDiscovery(discoveryId: string) {
           if (!exists) newUrls++;
         }
         await db.$transaction([
-          db.aggressiveQuery.update({ where: { id: query.id }, data: { status: "SUCCEEDED", resultCount: results.length, newUrlCount: newUrls, finishedAt: new Date() } }),
+          db.aggressiveQuery.update({ where: { id: query.id }, data: { status: "SUCCEEDED", resultCount: results.length, newUrlCount: newUrls, error: outcome.warning, finishedAt: new Date() } }),
           db.aggressiveDiscovery.update({ where: { id: discoveryId }, data: { executedQueryCount: { increment: 1 }, resultCount: { increment: results.length }, uniqueUrlCount: { increment: newUrls } } }),
         ]);
       } catch (error) {
