@@ -87,15 +87,53 @@ export function scoreTechnicalJob(input: { title: string; description?: string |
   return { score, matchedSkills: [...matched].slice(0, 20), isTechnical: score >= 4 };
 }
 
-export function classifyJobAccess(description: string | null | undefined, location: string | null | undefined): JobAccess {
-  const text = `${normalized(description)} ${normalized(location)}`;
-  const restricted = /no (?:visa )?sponsorship|unable to sponsor|cannot sponsor|must (?:already )?(?:be )?authorized to work|right to work (?:is )?required|citizenship (?:is )?required|citizens only|us persons only/;
+export function classifyJobAccess(
+  description: string | null | undefined,
+  location: string | null | undefined,
+  context: { title?: string | null; workplaceType?: string | null; extensions?: string[] } = {},
+): JobAccess {
+  const locationText = normalized(location);
+  const text = [description, location, context.title, context.workplaceType, ...(context.extensions ?? [])].map(normalized).join(" ");
+  const restricted = /no (?:visa )?sponsorship|unable to sponsor|cannot sponsor|must (?:already )?(?:be )?authorized to work|right to work (?:is )?required|citizenship (?:is )?required|citizens only|us persons only|international applicants? (?:are )?not (?:accepted|eligible)|no international applicants?/;
+  const geographicallyRestricted = /(?:must|need to) (?:already )?(?:be )?(?:based|located|resident) in|(?:remote|work from home).{0,35}(?:only (?:in|within|from)|limited to|restricted to)/;
   const sponsored = /visa sponsorship (?:is )?(?:available|provided)|sponsor(?:ing|s)? (?:a )?(?:work )?visa|relocation (?:support|assistance) (?:is )?(?:available|provided)/;
-  const worldwide = /worldwide remote|remote worldwide|work from anywhere|anywhere in the world|international applicants|global remote/;
-  if (restricted.test(text)) return { status: "RESTRICTED", reason: "The listing requires existing work authorization or says sponsorship is unavailable.", visaSponsorship: false };
+  const worldwide = /worldwide remote|remote worldwide|work from anywhere|work anywhere|anywhere in the world|open (?:to candidates )?worldwide|international applicants? (?:are )?(?:welcome|accepted|eligible)|global(?:ly)? remote|remote across the (?:world|globe)|location independent/;
+  const worldwideLocation = /^(?:(?:fully|100%|entirely) remote )?(?:anywhere|worldwide|global|any location|location independent)(?: remote)?$/.test(locationText);
+  if (restricted.test(text)) return { status: "RESTRICTED", reason: "The listing requires existing work authorization or explicitly excludes international applicants.", visaSponsorship: false };
+  if (geographicallyRestricted.test(text)) return { status: "RESTRICTED", reason: "The remote role is explicitly limited to a stated geographic area.", visaSponsorship: null };
   if (sponsored.test(text)) return { status: "INTERNATIONAL_FRIENDLY", reason: "The listing explicitly mentions visa sponsorship or relocation support.", visaSponsorship: true };
-  if (worldwide.test(text)) return { status: "INTERNATIONAL_FRIENDLY", reason: "The listing explicitly accepts worldwide or international applicants.", visaSponsorship: null };
+  if (worldwideLocation || worldwide.test(text)) return { status: "INTERNATIONAL_FRIENDLY", reason: "The listing explicitly describes the role as worldwide or open from anywhere.", visaSponsorship: null };
   return { status: "UNKNOWN", reason: "The listing does not clearly state international or visa eligibility.", visaSponsorship: null };
+}
+
+export function hasRemoteWorkEvidence(...values: Array<string | null | undefined>) {
+  return /\bremote\b|work from home|home.?based|telecommut/i.test(values.map(normalized).join(" "));
+}
+
+export function jobRejectionReason(input: {
+  isTechnical: boolean;
+  location: JobLocationDecision;
+  workplace?: string | null;
+  employment?: string | null;
+  seniority?: string | null;
+  postedAgeDays?: number | null;
+  access: JobAccess;
+  filters: {
+    workplaceTypes: string[];
+    employmentTypes: string[];
+    seniorityLevels: string[];
+    postedWithinDays: number | null;
+    accessMode: string;
+  };
+}) {
+  if (!input.isTechnical) return "The title and description do not contain enough technical-role evidence.";
+  if (!input.location.accepted) return input.location.reason;
+  if (!textMatchesFacet(input.workplace, input.filters.workplaceTypes, ["Remote", "Hybrid", "On-site"])) return `Workplace type does not match: ${input.filters.workplaceTypes.join(", ")}.`;
+  if (!textMatchesFacet(input.employment, input.filters.employmentTypes, ["Full-time", "Contract", "Internship"])) return `Employment type does not match: ${input.filters.employmentTypes.join(", ")}.`;
+  if (!textMatchesFacet(input.seniority, input.filters.seniorityLevels, ["Entry", "Junior", "Mid", "Senior"])) return `Seniority does not match: ${input.filters.seniorityLevels.join(", ")}.`;
+  if (input.filters.postedWithinDays && input.postedAgeDays !== null && input.postedAgeDays !== undefined && input.postedAgeDays > input.filters.postedWithinDays) return `Posted more than ${input.filters.postedWithinDays} days ago.`;
+  if (input.filters.accessMode === "REQUIRE" && input.access.status !== "INTERNATIONAL_FRIENDLY") return input.access.status === "RESTRICTED" ? input.access.reason : "International or visa eligibility is not confirmed.";
+  return null;
 }
 
 export function evaluateJobLocation(input: {
@@ -162,7 +200,10 @@ export function hasEveryFacet(filters: string[], completeSet: string[]) {
 
 export function textMatchesFacet(value: string | null | undefined, filters: string[], completeSet: string[]) {
   if (!filters.length || hasEveryFacet(filters, completeSet)) return true;
-  return textMatchesAny(value, filters);
+  let text = normalized(value);
+  if (completeSet.some((option) => normalized(option) === "remote") && /work from home|home.?based|telecommut/.test(text)) text += " remote";
+  if (completeSet.some((option) => normalized(option) === "on-site") && /\bon ?site\b/.test(text)) text += " on-site";
+  return filters.some((filter) => text.includes(normalized(filter)));
 }
 
 export function isEmptyGoogleJobsError(message: string | null | undefined) {

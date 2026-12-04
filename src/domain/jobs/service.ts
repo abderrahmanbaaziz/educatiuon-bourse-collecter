@@ -6,7 +6,7 @@ import { config } from "@/lib/config";
 import { billingMonth, selectSerpAccount } from "@/domain/search/serpapi";
 import { scheduleJobMatchNotification } from "@/domain/notifications/service";
 import { reviewAmbiguousJobLocation } from "./ai-review";
-import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, isRetryableJobSearchError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "./matching";
+import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, hasRemoteWorkEvidence, isEmptyGoogleJobsError, isRetryableJobSearchError, jobRejectionReason, postedAgeDays, scoreTechnicalJob } from "./matching";
 
 const optionSchema = z.object({ title: z.string().optional(), link: z.string().url() });
 const jobSchema = z.object({
@@ -33,8 +33,8 @@ function getDetected(job: SerpJob, key: string): string | null {
 
 async function decide(run: { locations: string[]; skills: string[]; workplaceTypes: string[]; employmentTypes: string[]; seniorityLevels: string[]; postedWithinDays: number | null; accessMode: string }, job: SerpJob, allowAiReview: boolean) {
   const tech = scoreTechnicalJob({ title: job.title, description: job.description, requestedSkills: run.skills });
-  let access = classifyJobAccess(job.description, job.location);
   let workplace = getDetected(job, "work_from_home") ?? job.extensions.find((value) => /remote|hybrid|on.?site/i.test(value)) ?? [job.title, job.description].find((value) => /remote|hybrid|on.?site/i.test(value ?? ""))?.match(/remote|hybrid|on.?site/i)?.[0] ?? null;
+  let access = classifyJobAccess(job.description, job.location, { title: job.title, workplaceType: workplace, extensions: job.extensions });
   const employment = getDetected(job, "schedule_type") ?? job.extensions.find((value) => /full.?time|part.?time|contract|internship|temporary/i.test(value)) ?? null;
   let seniority = job.extensions.find((value) => /intern|entry|junior|associate|mid|senior|lead|director|executive/i.test(value)) ?? null;
   let experience = job.description?.match(/\b(?:at least\s+)?\d+(?:\s*[-–]\s*\d+)?\+?\s+years?(?:\s+of)?\s+experience\b/i)?.[0] ?? null;
@@ -43,7 +43,8 @@ async function decide(run: { locations: string[]; skills: string[]; workplaceTyp
   let location = evaluateJobLocation({ requestedLocations: run.locations, listingLocation: job.location, title: job.title, accessStatus: access.status });
   let aiReview = null;
   let aiReviewAttempted = false;
-  if (allowAiReview && tech.isTechnical && !location.accepted && location.needsAiReview) {
+  const remoteEvidence = hasRemoteWorkEvidence(job.title, job.description, workplace, ...job.extensions);
+  if (allowAiReview && tech.isTechnical && !location.accepted && (location.needsAiReview || remoteEvidence)) {
     aiReviewAttempted = true;
     try {
       aiReview = await reviewAmbiguousJobLocation({
@@ -64,14 +65,7 @@ async function decide(run: { locations: string[]; skills: string[]; workplaceTyp
       // The deterministic decision remains authoritative when the optional provider is unavailable.
     }
   }
-  let rejectionReason: string | null = null;
-  if (!tech.isTechnical) rejectionReason = "The title and description do not contain enough technical-role evidence.";
-  else if (!location.accepted) rejectionReason = location.reason;
-  else if (!textMatchesFacet(workplace, run.workplaceTypes, ["Remote", "Hybrid", "On-site"])) rejectionReason = `Workplace type does not match: ${run.workplaceTypes.join(", ")}.`;
-  else if (!textMatchesFacet(employment, run.employmentTypes, ["Full-time", "Contract", "Internship"])) rejectionReason = `Employment type does not match: ${run.employmentTypes.join(", ")}.`;
-  else if (!textMatchesFacet(seniority, run.seniorityLevels, ["Entry", "Junior", "Mid", "Senior"])) rejectionReason = `Seniority does not match: ${run.seniorityLevels.join(", ")}.`;
-  else if (run.postedWithinDays && age !== null && age > run.postedWithinDays) rejectionReason = `Posted more than ${run.postedWithinDays} days ago.`;
-  else if (run.accessMode === "REQUIRE" && access.status !== "INTERNATIONAL_FRIENDLY") rejectionReason = access.status === "RESTRICTED" ? access.reason : "International or visa eligibility is not confirmed.";
+  const rejectionReason = jobRejectionReason({ isTechnical: tech.isTechnical, location, workplace, employment, seniority, postedAgeDays: age, access, filters: run });
   return { tech, access, location, workplace, employment, seniority, experience, posted, accepted: !rejectionReason, rejectionReason, aiReview, aiReviewAttempted };
 }
 
@@ -119,7 +113,6 @@ export async function processJobSearch(runId: string) {
     let rejectedCount = existingResults.filter((result) => !result.accepted).length;
     let newJobCount = existingResults.filter((result) => result.isNew).length;
     let searchesThisAttempt = 0;
-    let aiReviewCount = 0;
     const failedLanes = new Set<string>();
     const maxPaidPages = Math.min(40, Math.max(8, Math.ceil(run.maxResults / 10) * 4));
 
@@ -165,8 +158,7 @@ export async function processJobSearch(runId: string) {
           if (raw.share_link) identityMatches.push({ shareUrl: raw.share_link });
           const prior = await db.jobOpportunity.findFirst({ where: { OR: identityMatches }, select: { id: true } });
           if (prior) continue;
-          const decision = await decide(run, raw, aiReviewCount < 8);
-          if (decision.aiReviewAttempted) aiReviewCount++;
+          const decision = await decide(run, raw, true);
           position++;
           const job = await db.jobOpportunity.upsert({
             where: { providerJobId: externalId },
@@ -204,4 +196,60 @@ export async function processJobSearch(runId: string) {
     await db.jobSearchRun.update({ where: { id: runId }, data: { status: "FAILED", error: error instanceof Error ? error.message.slice(0, 1000) : String(error), finishedAt: new Date() } });
     throw error;
   }
+}
+
+export async function repairWorldwideRemoteJobMatches() {
+  const staleResults = await db.jobSearchResult.findMany({
+    where: {
+      accepted: false,
+      rejectionReason: { contains: "international eligibility is not explicit" },
+    },
+    take: 1_000,
+    include: { job: true, jobSearchRun: true },
+  });
+  const affectedRuns = new Set<string>();
+  let repaired = 0;
+
+  for (const result of staleResults) {
+    const { job, jobSearchRun: run } = result;
+    const access = classifyJobAccess(job.description, job.location, {
+      title: job.title,
+      workplaceType: job.workplaceType,
+      extensions: job.extensions,
+    });
+    if (access.status !== "INTERNATIONAL_FRIENDLY") continue;
+    const location = evaluateJobLocation({ requestedLocations: run.locations, listingLocation: job.location, title: job.title, accessStatus: access.status });
+    const rejectionReason = jobRejectionReason({
+      isTechnical: job.techScore >= 4,
+      location,
+      workplace: job.workplaceType,
+      employment: job.employmentType,
+      seniority: job.seniorityLevel,
+      postedAgeDays: postedAgeDays(job.postedAtLabel),
+      access,
+      filters: run,
+    });
+    const accepted = !rejectionReason;
+    await db.$transaction([
+      db.jobOpportunity.update({ where: { id: job.id }, data: { accessStatus: access.status, accessReason: access.reason, visaSponsorship: access.visaSponsorship } }),
+      db.jobSearchResult.update({ where: { id: result.id }, data: { accepted, rejectionReason } }),
+    ]);
+    affectedRuns.add(run.id);
+    if (accepted) {
+      repaired++;
+      await scheduleJobMatchNotification(job.id).catch(() => null);
+    }
+  }
+
+  for (const runId of affectedRuns) {
+    const [resultCount, matchedCount, rejectedCount, newJobCount] = await Promise.all([
+      db.jobSearchResult.count({ where: { jobSearchRunId: runId } }),
+      db.jobSearchResult.count({ where: { jobSearchRunId: runId, accepted: true } }),
+      db.jobSearchResult.count({ where: { jobSearchRunId: runId, accepted: false } }),
+      db.jobSearchResult.count({ where: { jobSearchRunId: runId, isNew: true } }),
+    ]);
+    await db.jobSearchRun.update({ where: { id: runId }, data: { resultCount, matchedCount, rejectedCount, newJobCount } });
+  }
+
+  return { reviewed: staleResults.length, repaired, affectedRuns: affectedRuns.size };
 }

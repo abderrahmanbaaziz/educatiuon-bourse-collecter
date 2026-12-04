@@ -24,7 +24,7 @@ export async function reviewAmbiguousJobLocation(input: {
 }) {
   return invokeStructuredAI(
     "JOB_FILTER_REVIEW",
-    "Review a job listing as a cautious recruitment analyst. Decide whether its stated city, province, country, remote scope, or explicit international eligibility satisfies at least one requested country. Do not infer eligibility from silence. Return LOW confidence when evidence is missing or contradictory.",
+    "Review a job listing as a cautious recruitment analyst. Decide whether its stated city, province, country, remote scope, or explicit international eligibility satisfies at least one requested country. Remote alone is not worldwide: accept remote scope only when the listing says anywhere, worldwide, global, location-independent, or otherwise explicitly includes the requested country. Explicit country, region, timezone, residency, or work-authorization restrictions override generic remote wording. Use the title, structured location, description, and extensions together. Do not infer eligibility from silence. Return LOW confidence when evidence is missing or contradictory.",
     input,
     jobFilterReviewSchema,
     { timeoutMs: 20_000 },

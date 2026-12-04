@@ -24,7 +24,7 @@ import { recoverPendingNotifications } from "@/domain/notifications/service";
 import { processAutomationTask } from "@/domain/automation/service";
 import { ensureTelegramWebhook } from "@/domain/notifications/telegram";
 import { processAggressiveDiscovery } from "@/domain/aggressive/service";
-import { processJobSearch } from "@/domain/jobs/service";
+import { processJobSearch, repairWorldwideRemoteJobMatches } from "@/domain/jobs/service";
 
 async function main() {
   const connection = new IORedis(config.REDIS_URL, {
@@ -57,6 +57,8 @@ async function main() {
   for (const search of await db.jobSearchRun.findMany({ where: { status: { in: ["QUEUED", "RUNNING"] } }, select: { id: true } })) {
     await enqueueJobSearch(search.id).catch((error) => logger.warn({ jobSearchRunId: search.id, error }, "Could not requeue job search"));
   }
+  const jobRepair = await repairWorldwideRemoteJobMatches();
+  if (jobRepair.repaired > 0) logger.info(jobRepair, "Reclassified saved worldwide remote job matches");
 
   const worker = new Worker(
     CRAWL_QUEUE,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, isEmptyGoogleJobsError, isRetryableJobSearchError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
+import { buildJobSearchLanes, canonicalJobUrl, chooseApplyUrl, classifyJobAccess, evaluateJobLocation, hasRemoteWorkEvidence, isEmptyGoogleJobsError, isRetryableJobSearchError, postedAgeDays, scoreTechnicalJob, textMatchesFacet } from "../src/domain/jobs/matching";
 
 describe("job matching", () => {
   it("scores a technical title and requested skills", () => {
@@ -16,6 +16,16 @@ describe("job matching", () => {
     expect(classifyJobAccess("Join our engineering team", "Paris, France").status).toBe("UNKNOWN");
     expect(classifyJobAccess("Visa sponsorship is available", "Berlin")).toMatchObject({ status: "INTERNATIONAL_FRIENDLY", visaSponsorship: true });
     expect(classifyJobAccess("Applicants must be authorized to work; no sponsorship", "New York").status).toBe("RESTRICTED");
+  });
+
+  it("recognizes worldwide remote evidence without treating every remote role as global", () => {
+    expect(classifyJobAccess(null, "Anywhere", { title: "Backend Software Engineer (Rust, Fully Remote)", workplaceType: "work from home" })).toMatchObject({ status: "INTERNATIONAL_FRIENDLY" });
+    expect(classifyJobAccess("Work from anywhere in the world", null, { title: "Remote Platform Engineer" })).toMatchObject({ status: "INTERNATIONAL_FRIENDLY" });
+    expect(classifyJobAccess("This is a fully remote position", "United States", { title: "Remote Software Engineer" })).toMatchObject({ status: "UNKNOWN" });
+    expect(classifyJobAccess("Remote, but candidates must be based in the United States", "Anywhere", { title: "Remote Software Engineer" })).toMatchObject({ status: "RESTRICTED" });
+    expect(classifyJobAccess("International applicants are not eligible", "Anywhere", { title: "Remote Software Engineer" })).toMatchObject({ status: "RESTRICTED" });
+    expect(hasRemoteWorkEvidence("Backend Engineer", "Telecommuting is available")).toBe(true);
+    expect(hasRemoteWorkEvidence("Backend Engineer", "On-site in Algiers")).toBe(false);
   });
 
   it("prefers a company application page over an aggregator", () => {
@@ -35,6 +45,8 @@ describe("job matching", () => {
     expect(textMatchesFacet(null, ["Remote", "Hybrid", "On-site"], ["Remote", "Hybrid", "On-site"])).toBe(true);
     expect(textMatchesFacet(null, ["Remote"], ["Remote", "Hybrid", "On-site"])).toBe(false);
     expect(textMatchesFacet("Remote", ["Remote"], ["Remote", "Hybrid", "On-site"])).toBe(true);
+    expect(textMatchesFacet("work from home", ["Remote"], ["Remote", "Hybrid", "On-site"])).toBe(true);
+    expect(textMatchesFacet("on site", ["On-site"], ["Remote", "Hybrid", "On-site"])).toBe(true);
   });
 
   it("recognizes a legitimate empty Google Jobs response", () => {
